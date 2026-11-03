@@ -177,6 +177,8 @@ jobs:
 
       - name: Build signed release bundle
         working-directory: App
+        env:
+          SKIP_EXPORT_ARCHS: aarch64
         run: gradle -p Android bundleRelease --no-daemon --stacktrace
 
       - name: Locate and verify AAB
@@ -190,6 +192,7 @@ jobs:
             exit 1
           }
           jarsigner -verify "$aab_path" > /dev/null
+          python3 App/scripts/verify-android-artifact.py "$aab_path"
           echo "path=$aab_path" >> "$GITHUB_OUTPUT"
 
       - name: Upload and publish to internal testing

@@ -1,6 +1,9 @@
 import DontUnplugThatShared
 import Foundation
 import Testing
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 @testable import DontUnplugThat
 
 final class MemorySessionStore: SessionStoring, @unchecked Sendable {
@@ -96,4 +99,27 @@ func authRejectsWrongState() async {
             URL(string: "dontunplugthat://auth/callback?code=one-time-code&state=wrong")!
         }
     }
+}
+
+@MainActor
+@Test("Broad Android intent routing never bypasses exact callback validation", arguments: [
+    "dontunplugthat://auth", "dontunplugthat://auth/other", "dontunplugthat://auth/callback/extra",
+    "dontunplugthat://other/callback", "https://auth/callback"
+])
+func authRejectsOtherRoutes(route: String) async {
+    let transport = MockHTTPTransport { _ in
+        Issue.record("An unrelated deep link must not exchange a code")
+        return HTTPResponse(data: Data(), statusCode: 500, headers: [:])
+    }
+    let store = MemorySessionStore()
+    let client = AuthClient(baseURL: URL(string: "https://api.example.com")!,
+                            transport: transport, sessionStore: store)
+    await #expect(throws: AuthClientError.invalidCallback) {
+        try await client.signIn(provider: .google) { startURL in
+            let state = URLComponents(url: startURL, resolvingAgainstBaseURL: false)!
+                .queryItems!.first { $0.name == "state" }!.value!
+            return URL(string: route + "?code=one-time-code&state=" + state)!
+        }
+    }
+    #expect(store.token() == nil)
 }

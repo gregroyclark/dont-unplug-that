@@ -102,13 +102,20 @@ struct AuthClient: Sendable {
         return account
     }
 
-    func signOut() async throws {
-        defer { try? sessionStore.clear() }
-        var request = try authorizedRequest(path: "v1/auth/sign-out")
+    @discardableResult
+    func signOut() async throws -> Bool {
+        let token = try sessionStore.token()
+        try sessionStore.clear()
+        guard let token, !token.isEmpty else { return true }
+        var request = URLRequest(url: baseURL.appendingPathComponent("v1/auth/sign-out"))
         request.httpMethod = "POST"
-        let response = try await transport.send(request)
-        guard response.statusCode == 204 else {
-            throw authError(response)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        do {
+            let response = try await transport.send(request)
+            return response.statusCode == 204 || response.statusCode == 401
+        } catch {
+            return false
         }
     }
 

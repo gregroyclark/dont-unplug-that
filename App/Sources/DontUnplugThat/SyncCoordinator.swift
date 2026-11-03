@@ -17,24 +17,10 @@ struct SyncCoordinator: Sendable {
     }
 
     func requestDelete(id: UUID) throws {
-        guard var record = try repository.record(id: id) else { return }
-        switch record.syncState.status {
-        case .localOnly:
-            try repository.remove(id: id)
-        case .synced:
-            guard let revision = record.syncState.revision else { return }
-            record.syncState = .deletePending(revision, ownerID: accountID)
-            try repository.update(record)
-        case .dirty:
-            guard let revision = record.syncState.revision else { return }
-            record.syncState = .deletePending(revision, ownerID: accountID)
-            try repository.update(record)
-        case .pendingUpload:
-            record.syncState = .deletePending(0, ownerID: accountID)
-            try repository.update(record)
-        case .deletePending, .conflicted:
-            return
+        if let ownerID = try repository.record(id: id)?.syncState.ownerID, ownerID != accountID {
+            throw AuthClientError.accountMismatch
         }
+        try repository.requestDelete(id: id)
     }
 
     func markDirty(id: UUID, guide: Guide) throws {

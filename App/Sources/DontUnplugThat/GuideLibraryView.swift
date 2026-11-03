@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 
 struct GuideLibraryView: View {
@@ -6,14 +7,33 @@ struct GuideLibraryView: View {
     let records: [LocalGuideRecord]
     let repository: LocalGuideRepository
     let isSyncing: Bool
+    let unreadableIDs: [UUID]
+    let message: String?
+    let retry: () -> Void
     let open: (LocalGuideRecord) -> Void
     let delete: (LocalGuideRecord) -> Void
     let resolve: (LocalGuideRecord, ConflictResolution) -> Void
+    @State var pendingDeletion: LocalGuideRecord?
+    @State var confirmsDeletion = false
 
     var body: some View {
         NavigationStack {
             List {
-                if records.isEmpty {
+                if let message {
+                    Text(message).foregroundStyle(AppTheme.warning)
+                    Button("Try loading again", action: retry)
+                }
+                if !unreadableIDs.isEmpty {
+                    Section("Guides that need attention") {
+                        Text("These saved guides could not be read. Other guides are still available. Try loading these again.")
+                            .foregroundStyle(AppTheme.warning)
+                        ForEach(unreadableIDs, id: \.self) { id in
+                            Text("Guide \(id.uuidString)").font(.caption)
+                        }
+                        Button("Try loading again", action: retry)
+                    }
+                }
+                if records.isEmpty && unreadableIDs.isEmpty && message == nil {
                     VStack(spacing: AppTheme.standardSpacing) {
                         AppSymbol(systemName: "books.vertical")
                             .font(.largeTitle)
@@ -53,6 +73,7 @@ struct GuideLibraryView: View {
                             }
                         }
                         .buttonStyle(.plain)
+                        .disabled(record.syncState.status == .deletePending)
 
                         if let conflict = record.syncState.conflict {
                             GuideConflictView(conflict: conflict, isDisabled: isSyncing) { choice in
@@ -63,12 +84,17 @@ struct GuideLibraryView: View {
                                     record.syncState.status == .synced ||
                                     record.syncState.status == .dirty {
                             Button(role: .destructive) {
-                                delete(record)
+                                pendingDeletion = record
+                                confirmsDeletion = true
                             } label: {
-                                AppLabel("Delete guide", systemImage: "trash")
+                                AppLabel(record.deletionTitle, systemImage: "trash")
                             }
                             .font(.caption)
                             .disabled(isSyncing)
+                        } else if record.syncState.status == .deletePending {
+                            Text("Deletion will finish when you are connected and signed into the original account.")
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.secondaryInk)
                         }
                     }
                     .padding(.vertical, 4.0)
@@ -85,6 +111,16 @@ struct GuideLibraryView: View {
         }
         .tint(AppTheme.accent)
         .font(.system(.body, design: .rounded))
+        .alert(pendingDeletion?.deletionTitle ?? "Delete guide", isPresented: $confirmsDeletion) {
+            Button("Cancel", role: .cancel) { pendingDeletion = nil }
+            Button(pendingDeletion?.deletionTitle ?? "Delete guide", role: .destructive) {
+                if let record = pendingDeletion { delete(record) }
+                pendingDeletion = nil
+            }
+            .disabled(isSyncing)
+        } message: {
+            Text(pendingDeletion?.deletionMessage ?? "")
+        }
     }
 
     private func statusText(_ status: LocalSyncStatus) -> String {

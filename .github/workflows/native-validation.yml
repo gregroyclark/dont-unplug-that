@@ -66,6 +66,9 @@ jobs:
           skip android sdk install
           skip version
 
+      - name: Test Android packaging and privacy policies
+        run: python3 -B -m unittest discover -s App/Tests/AndroidCompatibility -v
+
       - name: Create ephemeral Android debug key
         shell: bash
         run: |
@@ -100,7 +103,18 @@ jobs:
 
       - name: Build debug iOS and Android artifacts
         working-directory: App
-        run: skip export --debug --dir "$RUNNER_TEMP/skip-export" --verbose
+        run: skip export --debug --arch aarch64 --dir "$RUNNER_TEMP/skip-export" --verbose
+
+      - name: Verify Android native library packaging
+        shell: bash
+        run: |
+          set -euo pipefail
+          found=0
+          while IFS= read -r -d '' apk; do
+            python3 App/scripts/verify-android-artifact.py "$apk"
+            found=1
+          done < <(find "$RUNNER_TEMP/skip-export" -type f -name '*.apk' -print0)
+          test "$found" = 1
 
       - name: Upload downloadable Android APK
         if: github.event_name == 'push'

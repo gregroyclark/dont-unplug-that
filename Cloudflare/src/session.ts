@@ -39,20 +39,25 @@ export function requireRecentSession(owner: SessionOwner): void {
   }
 }
 
-export async function accountProvider(env: AuthEnv, ownerID: string): Promise<{ provider: string }> {
+async function providerAccount(env: AuthEnv, ownerID: string): Promise<{ id: string; provider: string }> {
   const account = await env.DB.prepare(
-    'SELECT "providerId" AS provider FROM "account" WHERE "userId" = ? AND "providerId" IN (\'apple\', \'google\') LIMIT 1'
+    'SELECT "id", "providerId" AS provider FROM "account" WHERE "userId" = ? AND "providerId" IN (\'apple\', \'google\') LIMIT 1'
   )
     .bind(ownerID)
-    .first<{ provider: string }>();
+    .first<{ id: string; provider: string }>();
   if (!account) throw notFound();
   return account;
 }
 
+export async function accountProvider(env: AuthEnv, ownerID: string): Promise<{ provider: string }> {
+  const account = await providerAccount(env, ownerID);
+  return { provider: account.provider };
+}
+
 export async function revokeProviderGrant(request: Request, owner: SessionOwner, env: AuthEnv): Promise<void> {
-  let account: Awaited<ReturnType<typeof accountProvider>>;
+  let account: Awaited<ReturnType<typeof providerAccount>>;
   try {
-    account = await accountProvider(env, owner.id);
+    account = await providerAccount(env, owner.id);
   } catch (error) {
     if (error instanceof HttpError && error.status === 404) {
       throw new HttpError(503, "provider_revocation_unavailable", "No provider grant is available to revoke");
@@ -62,7 +67,7 @@ export async function revokeProviderGrant(request: Request, owner: SessionOwner,
   let token: string;
   try {
     token = (await owner.auth.api.getAccessToken({
-      body: { providerId: account.provider },
+      body: { accountId: account.id, userId: owner.id },
       headers: request.headers
     })).accessToken;
   } catch {

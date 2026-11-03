@@ -155,41 +155,28 @@ private func boundedSize(width: Int, height: Int) -> (width: Double, height: Dou
 
 #if SKIP
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
-import android.graphics.Matrix
 import android.net.Uri
-import android.os.Build
-import androidx.exifinterface.media.ExifInterface
 
 func makeAndroidDerivative(urlString: String, maxDimension: Int, maxBytes: Int) throws -> RenderedPhoto {
     let context = ProcessInfo.processInfo.androidContext
     let uri = Uri.parse(urlString)
-    var bitmap: Bitmap
-    if Build.VERSION.SDK_INT >= Build.VERSION_CODES.P {
-        bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri))
-    } else {
-        let stream = context.contentResolver.openInputStream(uri)
-        guard let stream, let decoded = BitmapFactory.decodeStream(stream) else {
-            stream?.close()
-            throw NSError(domain: "GuidePhotoDerivative", code: 1, userInfo: [NSLocalizedDescriptionKey: "A selected photo could not be read."])
-        }
-        stream.close()
-        bitmap = orientedBitmap(decoded, uri: uri)
-    }
-
-    let scale = min(1.0, Double(maxDimension) / Double(max(bitmap.width, bitmap.height)))
-    if scale < 1.0 {
-        bitmap = Bitmap.createScaledBitmap(
-            bitmap,
-            max(1, Int(Double(bitmap.width) * scale)),
-            max(1, Int(Double(bitmap.height) * scale)),
-            true
+    // API 28 is the app minimum. ImageDecoder applies EXIF orientation and
+    // bounds the allocation before decoding, including large camera originals.
+    var bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ in
+        decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE)
+        let scale = min(1.0, Double(maxDimension) / Double(max(info.size.width, info.size.height)))
+        decoder.setTargetSize(
+            max(1, Int(Double(info.size.width) * scale)),
+            max(1, Int(Double(info.size.height) * scale))
         )
     }
+    defer { bitmap.recycle() }
     while true {
         let output = java.io.ByteArrayOutputStream()
-        bitmap.compress(Bitmap.CompressFormat.JPEG, 82, output)
+        guard bitmap.compress(Bitmap.CompressFormat.JPEG, 82, output) else {
+            throw NSError(domain: "GuidePhotoDerivative", code: 3, userInfo: [NSLocalizedDescriptionKey: "A private copy of a photo could not be created."])
+        }
         let data = Data(platformValue: output.toByteArray())
         if data.count <= maxBytes {
             return RenderedPhoto(data: data, width: bitmap.width, height: bitmap.height)
@@ -197,46 +184,14 @@ func makeAndroidDerivative(urlString: String, maxDimension: Int, maxBytes: Int) 
         guard min(bitmap.width, bitmap.height) > 640 else {
             throw NSError(domain: "GuidePhotoDerivative", code: 2, userInfo: [NSLocalizedDescriptionKey: "A photo is still larger than 5 MiB after safe resizing."])
         }
-        bitmap = Bitmap.createScaledBitmap(
+        let smaller = Bitmap.createScaledBitmap(
             bitmap,
             max(1, Int(Double(bitmap.width) * 0.8)),
             max(1, Int(Double(bitmap.height) * 0.8)),
             true
         )
+        bitmap.recycle()
+        bitmap = smaller
     }
-}
-
-private func orientedBitmap(_ bitmap: Bitmap, uri: Uri) -> Bitmap {
-    let context = ProcessInfo.processInfo.androidContext
-    guard let stream = context.contentResolver.openInputStream(uri) else {
-        return bitmap
-    }
-    defer { stream.close() }
-    let orientation = ExifInterface(stream).getAttributeInt(
-        ExifInterface.TAG_ORIENTATION,
-        ExifInterface.ORIENTATION_NORMAL
-    )
-    let matrix = Matrix()
-    switch orientation {
-    case ExifInterface.ORIENTATION_FLIP_HORIZONTAL:
-        matrix.setScale(Float(-1.0), Float(1.0))
-    case ExifInterface.ORIENTATION_ROTATE_180:
-        matrix.setRotate(Float(180.0))
-    case ExifInterface.ORIENTATION_FLIP_VERTICAL:
-        matrix.setScale(Float(1.0), Float(-1.0))
-    case ExifInterface.ORIENTATION_TRANSPOSE:
-        matrix.setRotate(Float(90.0))
-        matrix.postScale(Float(-1.0), Float(1.0))
-    case ExifInterface.ORIENTATION_ROTATE_90:
-        matrix.setRotate(Float(90.0))
-    case ExifInterface.ORIENTATION_TRANSVERSE:
-        matrix.setRotate(Float(-90.0))
-        matrix.postScale(Float(-1.0), Float(1.0))
-    case ExifInterface.ORIENTATION_ROTATE_270:
-        matrix.setRotate(Float(-90.0))
-    default:
-        return bitmap
-    }
-    return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
 }
 #endif

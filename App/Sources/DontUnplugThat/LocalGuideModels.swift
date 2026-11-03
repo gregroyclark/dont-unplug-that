@@ -63,6 +63,17 @@ struct LocalGuideRecord: Codable, Equatable, Identifiable, Sendable {
     var updatedAt: Int64
 
     var id: UUID { guide.id }
+
+    var deletionTitle: String {
+        syncState.status == .localOnly ? "Remove from this device" : "Delete everywhere"
+    }
+
+    var deletionMessage: String {
+        if syncState.status == .localOnly {
+            return "This removes this guide and its saved photos from this device. It cannot be undone."
+        }
+        return "This deletes this guide and its photos from your synced devices. If you are offline or signed out, deletion will wait until you reconnect and sign into the original account. It cannot be undone."
+    }
 }
 
 struct ProcessedGuidePhoto: Sendable {

@@ -85,6 +85,7 @@ AuthKey_*.p8
 *.pfx
 
 # Cloudflare Worker tool output
+/.wrangler/
 Cloudflare/node_modules/
 Cloudflare/.wrangler/
 Cloudflare/.dev.vars

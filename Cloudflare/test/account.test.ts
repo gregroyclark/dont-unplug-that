@@ -9,6 +9,7 @@ describe("account deletion", () => {
 
   it("revokes the provider before removing private objects and account data", async () => {
     await seedOwner("owner", "token");
+    await seedOwner("other-owner", "other-token");
     await workerEnv.GUIDE_PHOTOS.put("owners/owner/guides/guide/photos/0.jpg", new Uint8Array([1, 2, 3]));
     const revoke = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 200 }));
 
@@ -24,6 +25,8 @@ describe("account deletion", () => {
     expect(await workerEnv.GUIDE_PHOTOS.head("owners/owner/guides/guide/photos/0.jpg")).toBeNull();
     expect(revoke).toHaveBeenCalledOnce();
     expect(revoke.mock.calls[0]?.[0]).toBe("https://oauth2.googleapis.com/revoke");
+    expect((revoke.mock.calls[0]?.[1]?.body as URLSearchParams).get("token")).toBe("owner-access-token");
+    expect(await workerEnv.DB.prepare('SELECT 1 FROM "user" WHERE id = ?').bind("other-owner").first()).not.toBeNull();
   });
 
   it("blocks account traffic during deletion and retries durable object cleanup", async () => {

@@ -11,14 +11,21 @@ struct SelectedPhotoView: View {
 
     @ViewBuilder var body: some View {
         if let url {
-            #if SKIP
-            AsyncImage(url: url) { image in
-                image
-                    .resizable()
-                    .scaledToFill()
-            } placeholder: {
-                ProgressView()
-                    .tint(AppTheme.accent)
+            #if os(Android)
+            AsyncImage(url: url) { phase in
+                if let image = phase.image {
+                    image
+                        .resizable()
+                        .scaledToFill()
+                } else if phase.error != nil {
+                    Text("This photo could not be opened. Remove it and choose it again.")
+                        .font(.caption)
+                        .multilineTextAlignment(.center)
+                        .padding()
+                } else {
+                    ProgressView()
+                        .tint(AppTheme.accent)
+                }
             }
             #elseif os(iOS)
             if let image = UIImage(contentsOfFile: url.path) {

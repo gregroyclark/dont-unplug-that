@@ -5,18 +5,20 @@ import SwiftUI
 struct ContentView: View {
     @Environment(\.scenePhase) var scenePhase
 
-    @State var photoURLs: [URL] = []
-    @State var displayedGuidePhotoURLs: [URL] = []
-    @State var activePhotoIndex = 0
-    @State var guide: Guide?
-    @State var selectedDisplayNumber = 1
+    @State var session = GuideSession()
+    @State var authentication = AccountSession()
+    @State var isEditingPhotos = false
+    @State var showsComponentDetails = false
+    @State var pendingNavigation: GuideNavigation?
+    @State var confirmsDiscard = false
     @State var analysisAvailability = AnalysisAvailability.checking
     @State var modelCheckError: String?
     @State var isCheckingModel = false
     @State var isWorking = false
     @State var errorMessage: String?
     @State var savedGuides: [LocalGuideRecord] = []
-    @State var account: Account?
+    @State var unreadableGuideIDs: [UUID] = []
+    @State var libraryMessage: String?
     @State var showsLibrary = false
     @State var showsSyncSettings = false
     @State var isSyncing = false
@@ -24,75 +26,65 @@ struct ContentView: View {
 
     let repository = LocalGuideRepository.live()
 
-    var selectedComponent: GuideComponent? {
-        guide?.components.first { component in
-            component.displayNumber == selectedDisplayNumber
-        }
+    enum GuideNavigation {
+        case newSetup
+        case editPhotos
+        case open(LocalGuideRecord)
     }
 
-    var activePhotoComponents: [GuideComponent] {
-        guide?.components.filter { component in
-            component.photoIndex == activePhotoIndex
-        } ?? []
+    var account: Account? { authentication.account }
+    var isSaving: Bool { session.saveState == .saving }
+    var navigationDisabled: Bool { isWorking || isSaving }
+
+    var photoBinding: Binding<[URL]> {
+        Binding(get: { session.photoURLs }, set: {
+            session.replacePhotos($0)
+            errorMessage = nil
+        })
+    }
+
+    var photoIndexBinding: Binding<Int> {
+        Binding(get: { session.activePhotoIndex }, set: { session.selectPhoto($0) })
+    }
+
+    var componentBinding: Binding<Int> {
+        Binding(get: { session.selectedDisplayNumber }, set: {
+            session.selectComponent($0)
+            showsComponentDetails = session.selectedComponent != nil
+        })
     }
 
     var body: some View {
         NavigationStack {
             GeometryReader { geometry in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: AppTheme.sectionSpacing) {
-                        appNavigation
+                ScrollViewReader { scroll in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: AppTheme.sectionSpacing) {
+                            appNavigation
+                                .id("guide-top")
 
-                        AppHeaderView(itemCount: guide?.components.count)
-
-                        if photoURLs.isEmpty && analysisAvailability != .available {
-                            analysisControls
-                        }
-
-                        PhotoCaptureView(
-                            photoURLs: $photoURLs,
-                            activePhotoIndex: $activePhotoIndex,
-                            canCapture: analysisAvailability == .available
-                        )
-                        .disabled(isWorking)
-
-                        if !photoURLs.isEmpty {
-                            SetupCanvasView(
-                                photoURL: activePhotoURL,
-                                components: activePhotoComponents,
-                                selectedDisplayNumber: $selectedDisplayNumber
-                            )
-
-                            Text("Photo \(activePhotoIndex + 1) of \(photoURLs.count)")
-                                .font(.caption)
-                                .bold()
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .center)
-
-                            analysisControls
-                        }
-
-                        if let guide {
-                            guideSummary(guide)
-
-                            ComponentStripView(
-                                components: guide.components,
-                                selectedDisplayNumber: $selectedDisplayNumber,
-                                activePhotoIndex: $activePhotoIndex
-                            )
-
-                            if let selectedComponent {
-                                ComponentExplanationView(component: selectedComponent)
-                                    .id(selectedComponent.id)
+                            if let guide = session.guide, !isEditingPhotos {
+                                guideReader(guide)
+                            } else {
+                                captureFlow
                             }
-                        }
 
-                        savedGuidesSection
-                        syncCard
+                            savedGuidesSection
+                            syncCard
+                        }
+                        .padding(AppTheme.pagePadding)
+                        .frame(width: min(geometry.size.width, 640.0))
+                        .frame(maxWidth: .infinity)
                     }
-                    .padding(AppTheme.pagePadding)
-                    .frame(width: min(geometry.size.width, 640.0))
-                    .frame(maxWidth: .infinity)
+                    .onChange(of: session.guide?.id) { _, _ in
+                        scroll.scrollTo("guide-top", anchor: .top)
+                    }
+                    .onChange(of: isEditingPhotos) { _, _ in
+                        scroll.scrollTo("guide-top", anchor: .top)
+                    }
+                    .onChange(of: session.photoURLs.isEmpty) { _, isEmpty in
+                        if isEmpty { scroll.scrollTo("guide-top", anchor: .top) }
+                    }
                 }
             }
             .background(AppTheme.pageBackground)
@@ -106,20 +98,11 @@ struct ContentView: View {
             reloadLibrary()
             await restoreAccount()
         }
-        .onChange(of: photoURLs) { _, newURLs in
-            if newURLs != displayedGuidePhotoURLs {
-                guide = nil
-            }
-            errorMessage = nil
-            if activePhotoIndex >= photoURLs.count {
-                activePhotoIndex = max(0, photoURLs.count - 1)
-            }
-        }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
                 Task {
                     await refreshAvailability()
-                    if account != nil { await runSync() }
+                    await restoreAccount()
                 }
             }
         }
@@ -136,6 +119,9 @@ struct ContentView: View {
                 records: savedGuides,
                 repository: repository,
                 isSyncing: isSyncing,
+                unreadableIDs: unreadableGuideIDs,
+                message: libraryMessage ?? syncMessage,
+                retry: reloadLibrary,
                 open: openGuide,
                 delete: deleteGuide,
                 resolve: resolveConflict
@@ -143,21 +129,151 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showsSyncSettings) {
             SyncSettingsView(
-                account: $account,
+                session: authentication,
                 isSyncing: $isSyncing,
                 baseURL: SyncConfiguration.apiBaseURL,
                 repository: repository,
                 didChange: reloadLibrary,
-                syncNow: syncWhileLocked
+                syncNow: syncWhileLocked,
+                retryRestore: restoreAccount
             )
+        }
+        .sheet(isPresented: $showsComponentDetails) {
+            NavigationStack {
+                ScrollView {
+                    if let component = session.selectedComponent {
+                        ComponentExplanationView(component: component)
+                            .padding(AppTheme.pagePadding)
+                    }
+                }
+                .navigationTitle("Item details")
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { showsComponentDetails = false }
+                    }
+                }
+            }
+            .tint(AppTheme.accent)
+        }
+        .alert("Discard unsaved guide?", isPresented: $confirmsDiscard) {
+            Button("Keep guide", role: .cancel) { pendingNavigation = nil }
+            Button("Discard and continue", role: .destructive) {
+                if let action = pendingNavigation { navigate(action) }
+                pendingNavigation = nil
+            }
+        } message: {
+            Text("This analysis has not been saved. Stay here to retry saving, or discard it to continue.")
         }
     }
 
     var activePhotoURL: URL? {
-        guard photoURLs.indices.contains(activePhotoIndex) else {
+        guard session.photoURLs.indices.contains(session.activePhotoIndex) else {
             return nil
         }
-        return photoURLs[activePhotoIndex]
+        return session.photoURLs[session.activePhotoIndex]
+    }
+
+    @ViewBuilder var captureFlow: some View {
+        AppHeaderView(itemCount: nil)
+        if !session.photoURLs.isEmpty {
+            HStack {
+                Button("New setup") { requestNavigation(.newSetup) }
+                Spacer()
+                if session.guide != nil {
+                    Button("Back to guide") { isEditingPhotos = false }
+                }
+            }
+            .frame(minHeight: 44.0)
+            .disabled(navigationDisabled)
+        }
+        if session.photoURLs.isEmpty && analysisAvailability != .available {
+            analysisControls
+        }
+        PhotoCaptureView(
+            photoURLs: photoBinding,
+            activePhotoIndex: photoIndexBinding,
+            canCapture: analysisAvailability == .available
+        )
+        .disabled(navigationDisabled)
+        if !session.photoURLs.isEmpty {
+            photoCanvas
+            analysisControls
+        }
+    }
+
+    @ViewBuilder func guideReader(_ guide: Guide) -> some View {
+        Text(guide.title)
+            .font(.system(.title2, design: .rounded, weight: .bold))
+            .foregroundStyle(AppTheme.ink)
+            .accessibilityAddTraits(.isHeader)
+        HStack {
+            Button("Edit photos") { requestNavigation(.editPhotos) }
+            Spacer()
+            Button("New setup") { requestNavigation(.newSetup) }
+        }
+        .font(.subheadline)
+        .frame(minHeight: 44.0)
+        .disabled(navigationDisabled)
+        photoCanvas
+        if session.photoURLs.count > 1 {
+            PhotoCaptureView(
+                photoURLs: photoBinding,
+                activePhotoIndex: photoIndexBinding,
+                allowsEditing: false
+            )
+        }
+        saveStatus
+        if let component = session.selectedComponent {
+            ComponentExplanationView(component: component)
+        } else {
+            Text("No items were identified in this photo. Choose another angle to inspect its items.")
+                .foregroundStyle(AppTheme.secondaryInk)
+        }
+        ComponentStripView(
+            components: guide.components,
+            selectedDisplayNumber: componentBinding
+        )
+        guideSummary(guide)
+    }
+
+    var photoCanvas: some View {
+        VStack(spacing: AppTheme.compactSpacing) {
+            SetupCanvasView(
+                photoURL: activePhotoURL,
+                components: session.activePhotoComponents,
+                selectedDisplayNumber: componentBinding
+            )
+            Text("Photo \(session.activePhotoIndex + 1) of \(session.photoURLs.count)")
+                .font(.caption)
+                .foregroundStyle(AppTheme.secondaryInk)
+            if !session.activePhotoComponents.isEmpty {
+                Text("Tap a number for item details")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.secondaryInk)
+            }
+        }
+    }
+
+    @ViewBuilder var saveStatus: some View {
+        switch session.saveState {
+        case .saving:
+            ProgressView("Saving guide on this device…")
+        case .failed(let message):
+            VStack(alignment: .leading, spacing: AppTheme.compactSpacing) {
+                Text("Your analysis is ready, but this guide has not been saved.")
+                    .font(.headline)
+                Text(message).font(.footnote)
+                Button("Retry saving") { Task { await saveCurrentGuide() } }
+                    .frame(minHeight: 44.0)
+            }
+            .foregroundStyle(AppTheme.warning)
+        case .saved:
+            Text("Saved on this device")
+                .font(.footnote)
+                .foregroundStyle(AppTheme.secondaryInk)
+        case .notSaved:
+            EmptyView()
+        }
     }
 
     var appNavigation: some View {
@@ -177,6 +293,7 @@ struct ContentView: View {
             Button("Saved guides") { showsLibrary = true }
                 .font(.system(.caption, design: .rounded, weight: .medium))
                 .frame(minHeight: 44.0)
+                .disabled(navigationDisabled)
         }
     }
 
@@ -188,7 +305,14 @@ struct ContentView: View {
                 .foregroundStyle(AppTheme.ink)
                 .padding(.top, 8.0)
 
-            if let record = savedGuides.first {
+            if let libraryMessage {
+                Text(libraryMessage).foregroundStyle(AppTheme.warning)
+            }
+            if !unreadableGuideIDs.isEmpty {
+                Button("Some saved guides could not be read. View details") { showsLibrary = true }
+                    .foregroundStyle(AppTheme.warning)
+            }
+            if let record = savedGuides.first(where: { $0.syncState.status != .deletePending }) {
                 Button { openGuide(record) } label: {
                     HStack(spacing: AppTheme.standardSpacing) {
                         SelectedPhotoView(url: repository.photoURLs(for: record).first)
@@ -206,7 +330,10 @@ struct ContentView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Open saved guide: \(record.guide.title)")
-            } else {
+                .disabled(navigationDisabled)
+            } else if !savedGuides.isEmpty {
+                Button("View pending deletions") { showsLibrary = true }
+            } else if unreadableGuideIDs.isEmpty && libraryMessage == nil {
                 Text("Your first guide starts with a photo. It will be saved here automatically.")
                     .font(.subheadline)
                     .foregroundStyle(AppTheme.secondaryInk)
@@ -233,6 +360,13 @@ struct ContentView: View {
                 Text(syncMessage)
                     .font(.footnote)
                     .foregroundStyle(AppTheme.warning)
+            }
+            if let message = authentication.message {
+                Text(message).font(.footnote).foregroundStyle(AppTheme.warning)
+            }
+            if authentication.state == .temporarilyUnavailable {
+                Button("Retry connection") { Task { await restoreAccount() } }
+                    .disabled(isSyncing)
             }
         }
     }
@@ -268,7 +402,7 @@ struct ContentView: View {
                     .accessibilityLabel("Analysis error. \(errorMessage)")
             }
 
-            if analysisAvailability == .downloadable || !photoURLs.isEmpty {
+            if analysisAvailability == .downloadable || !session.photoURLs.isEmpty {
                 Button(action: performPrimaryAction) {
                     HStack {
                         if isWorking {
@@ -291,7 +425,7 @@ struct ContentView: View {
 
     @ViewBuilder func guideSummary(_ guide: Guide) -> some View {
         VStack(alignment: .leading, spacing: AppTheme.compactSpacing) {
-            Text(guide.title)
+            Text("Setup overview")
                 .font(.title2)
                 .bold()
                 .foregroundStyle(AppTheme.ink)
@@ -313,48 +447,47 @@ struct ContentView: View {
 
     var canPerformPrimaryAction: Bool {
         analysisAvailability == .downloadable
-            || (analysisAvailability == .available && !photoURLs.isEmpty)
+            || (analysisAvailability == .available && !session.photoURLs.isEmpty)
     }
 
     func performPrimaryAction() {
-        guard !isWorking, !isCheckingModel, canPerformPrimaryAction else { return }
+        guard !navigationDisabled, !isCheckingModel, canPerformPrimaryAction else { return }
         isWorking = true
-        let inputPhotoURLs = photoURLs
+        let inputPhotoURLs = session.photoURLs
         Task {
             errorMessage = nil
-            defer { isWorking = false }
 
             do {
                 if analysisAvailability == .downloadable {
                     try await OnDeviceAnalyzer.prepareModel()
                     await refreshAvailability()
+                    isWorking = false
                     return
                 }
 
                 let analyzedGuide = try await OnDeviceAnalyzer.analyze(photoURLs: inputPhotoURLs)
-                _ = try await repository.saveAnalyzedGuide(
-                    analyzedGuide,
-                    sourcePhotoURLs: inputPhotoURLs
-                )
-                guard photoURLs == inputPhotoURLs else {
-                    reloadLibrary()
+                guard session.photoURLs == inputPhotoURLs else {
+                    isWorking = false
                     return
                 }
-                guide = analyzedGuide
-                displayedGuidePhotoURLs = inputPhotoURLs
-                reloadLibrary()
-                if let firstComponent = analyzedGuide.components.first {
-                    selectedDisplayNumber = firstComponent.displayNumber
-                    activePhotoIndex = firstComponent.photoIndex
-                }
-                if account != nil {
-                    await runSync()
-                }
+                session.show(analyzedGuide, photoURLs: inputPhotoURLs, saved: false)
+                isEditingPhotos = false
+                isWorking = false
+                await saveCurrentGuide()
             } catch {
+                isWorking = false
                 errorMessage = error.localizedDescription
                 await refreshAvailability()
             }
         }
+    }
+
+    func saveCurrentGuide() async {
+        await session.save { guide, urls in
+            _ = try await repository.saveAnalyzedGuide(guide, sourcePhotoURLs: urls)
+        }
+        reloadLibrary()
+        if session.saveState == .saved, account != nil { await runSync() }
     }
 
     func refreshAvailability() async {
@@ -373,31 +506,19 @@ struct ContentView: View {
 
     func reloadLibrary() {
         do {
-            savedGuides = try repository.all()
+            let snapshot = try repository.librarySnapshot()
+            savedGuides = snapshot.records
+            unreadableGuideIDs = snapshot.unreadableIDs
+            libraryMessage = nil
         } catch {
-            syncMessage = "Saved guides could not be loaded."
+            libraryMessage = "Saved guides could not be loaded. Your files have been kept. Try again."
         }
     }
 
     func restoreAccount() async {
-        guard let baseURL = SyncConfiguration.apiBaseURL,
-              (try? SecureSessionStore().token()) != nil else { return }
-        do {
-            let restored = try await AuthClient(baseURL: baseURL).account()
-            guard try repository.syncOwnerIDs().allSatisfy({ $0 == restored.id }) else {
-                try? await AuthClient(baseURL: baseURL).signOut()
-                throw AuthClientError.accountMismatch
-            }
-            account = restored
-            await runSync()
-        } catch let error as AuthClientError {
-            if case .server(let status, _) = error, status == 401 {
-                try? SecureSessionStore().clear()
-            }
-            syncMessage = error.localizedDescription
-        } catch {
-            syncMessage = "Sync will retry when the service is reachable."
-        }
+        guard !isSyncing, let baseURL = SyncConfiguration.apiBaseURL else { return }
+        await authentication.restore(using: AuthClient(baseURL: baseURL), ownerIDs: repository.syncOwnerIDs)
+        if account != nil { await runSync() }
     }
 
     func runSync() async {
@@ -420,40 +541,61 @@ struct ContentView: View {
     }
 
     private func syncWhileLocked(account: Account, baseURL: URL) async throws {
+        defer { reloadLibrary() }
         try await SyncCoordinator(
             repository: repository,
             client: SyncClient(baseURL: baseURL),
             accountID: account.id
         ).sync()
-        reloadLibrary()
     }
 
     func openGuide(_ record: LocalGuideRecord) {
-        let urls = repository.photoURLs(for: record)
-        displayedGuidePhotoURLs = urls
-        photoURLs = urls
-        guide = record.guide
-        activePhotoIndex = 0
-        selectedDisplayNumber = record.guide.components.first?.displayNumber ?? 1
+        requestNavigation(.open(record))
+    }
+
+    func requestNavigation(_ action: GuideNavigation) {
+        guard !navigationDisabled else { return }
+        if session.hasUnsavedGuide {
+            pendingNavigation = action
+            confirmsDiscard = true
+        } else {
+            navigate(action)
+        }
+    }
+
+    func navigate(_ action: GuideNavigation) {
+        showsComponentDetails = false
+        errorMessage = nil
+        switch action {
+        case .newSetup:
+            session.reset()
+            isEditingPhotos = false
+        case .editPhotos:
+            if session.hasUnsavedGuide {
+                let urls = session.photoURLs
+                session.reset()
+                session.replacePhotos(urls)
+            }
+            isEditingPhotos = true
+        case .open(let record):
+            session.show(record.guide, photoURLs: repository.photoURLs(for: record), saved: true)
+            isEditingPhotos = false
+        }
     }
 
     func deleteGuide(_ record: LocalGuideRecord) {
         Task {
             guard !isSyncing else { return }
             isSyncing = true
+            syncMessage = nil
             defer { isSyncing = false }
             do {
-                if let baseURL = SyncConfiguration.apiBaseURL, let account {
-                    try SyncCoordinator(
-                        repository: repository,
-                        client: SyncClient(baseURL: baseURL),
-                        accountID: account.id
-                    ).requestDelete(id: record.id)
-                    try await syncWhileLocked(account: account, baseURL: baseURL)
-                } else {
-                    try repository.remove(id: record.id)
-                }
+                try repository.requestDelete(id: record.id, confirmedLocalOnly: record.syncState.status == .localOnly)
+                if session.guide?.id == record.id { session.reset() }
                 reloadLibrary()
+                if let baseURL = SyncConfiguration.apiBaseURL, let account {
+                    try await syncWhileLocked(account: account, baseURL: baseURL)
+                }
             } catch {
                 syncMessage = error.localizedDescription
             }

@@ -43,6 +43,47 @@ private func coordinatorRepository() throws -> (LocalGuideRepository, URL) {
     return (LocalGuideRepository(rootURL: root), root)
 }
 
+@Test("A deletion queued while signed out deletes the existing cloud guide after sign-in")
+func signedOutDeletionDoesNotResurrect() async throws {
+    let (repository, root) = try coordinatorRepository()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let guide = coordinatorGuide()
+    let photo = coordinatorPhoto()
+    try repository.save(guide: guide, photos: [photo], state: .synced(3, ownerID: "owner"))
+    // No AuthClient or account is needed to persist this intent.
+    try repository.requestDelete(id: guide.id)
+    let server = DeletionServer(guide: SyncedGuide(guide: guide, revision: 3, serverModifiedAt: 3, photos: [photo.descriptor]))
+    let coordinator = SyncCoordinator(repository: repository,
+        client: SyncClient(baseURL: URL(string: "https://api.example.com")!,
+                           transport: MockHTTPTransport { request in
+                               try await server.respond(method: request.httpMethod ?? "GET", path: request.url?.path ?? "",
+                                                        revision: request.value(forHTTPHeaderField: "If-Match"))
+                           }, sessionStore: MemorySessionStore("token")), accountID: "owner")
+    try await coordinator.sync()
+    #expect(try repository.record(id: guide.id) == nil)
+    #expect(await server.deleted)
+}
+
+private actor DeletionServer {
+    let guide: SyncedGuide
+    var deleted = false
+    init(guide: SyncedGuide) { self.guide = guide }
+
+    func respond(method: String, path: String, revision: String?) throws -> HTTPResponse {
+        if method == "GET" && path == "/v1/sync/snapshot" {
+            let snapshot = GuideSyncSnapshot(guides: deleted ? [] : [guide], tombstones: deleted ? [
+                GuideTombstone(id: guide.guide.id, revision: 4, deletedAt: 5)
+            ] : [])
+            return HTTPResponse(data: try JSONEncoder().encode(snapshot), statusCode: 200, headers: [:])
+        }
+        #expect(method == "DELETE")
+        #expect(path.hasSuffix(guide.guide.id.uuidString))
+        #expect(revision == "\"3\"")
+        deleted = true
+        return HTTPResponse(data: Data(), statusCode: 204, headers: [:])
+    }
+}
+
 @Test("Coordinator persists the create-photo-activate revision sequence")
 func coordinatorCreatesAndActivates() async throws {
     let (repository, root) = try coordinatorRepository()

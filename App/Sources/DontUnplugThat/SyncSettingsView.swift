@@ -9,12 +9,13 @@ struct SyncSettingsView: View {
     let browserAuthenticator = BrowserAuthenticator()
     #endif
 
-    @Binding var account: Account?
+    let session: AccountSession
     @Binding var isSyncing: Bool
     let baseURL: URL?
     let repository: LocalGuideRepository
     let didChange: () -> Void
     let syncNow: () async throws -> Void
+    let retryRestore: () async -> Void
 
     @State var isWorking = false
     @State var message: String?
@@ -27,7 +28,7 @@ struct SyncSettingsView: View {
                     Text("Analysis always stays on this device. Sync uploads private, resized JPEG copies with photo metadata removed. Sync is optional and is not end-to-end encrypted.")
                 }
 
-                if let account {
+                if let account = session.account {
                     Section("Account") {
                         LabeledContent("Signed in", value: account.email)
                         LabeledContent("Provider", value: account.provider.rawValue.capitalized)
@@ -50,6 +51,16 @@ struct SyncSettingsView: View {
                             }
                             .disabled(isWorking || isSyncing)
                         }
+                    }
+                } else if session.state == .restoring {
+                    Section("Account") { ProgressView("Restoring your account…") }
+                } else if session.state == .temporarilyUnavailable {
+                    Section("Account temporarily unavailable") {
+                        Text("Your account could not be restored. Retry to resume sync, or sign out on this device.")
+                        Button("Retry connection") { Task { await retryRestore() } }
+                            .disabled(isWorking || isSyncing)
+                        Button("Sign out on this device") { run { try await signOut() } }
+                            .disabled(isWorking || isSyncing)
                     }
                 } else {
                     Section("Turn on Sync") {
@@ -77,6 +88,9 @@ struct SyncSettingsView: View {
                     Text(message)
                         .foregroundStyle(AppTheme.warning)
                 }
+                if let sessionMessage = session.message {
+                    Text(sessionMessage).foregroundStyle(AppTheme.warning)
+                }
             }
             .scrollContentBackground(.hidden)
             .background(AppTheme.pageBackground)
@@ -93,7 +107,7 @@ struct SyncSettingsView: View {
 
     private func run(_ operation: @escaping () async throws -> Void) {
         Task {
-            guard !isWorking, !isSyncing else { return }
+            guard !isWorking, !isSyncing, session.state != .restoring else { return }
             isWorking = true
             isSyncing = true
             message = nil
@@ -115,11 +129,16 @@ struct SyncSettingsView: View {
         let signedIn = try await client.signIn(provider: provider) { url in
             try await authenticate(url)
         }
-        guard try repository.syncOwnerIDs().allSatisfy({ $0 == signedIn.id }) else {
+        do {
+            guard try repository.syncOwnerIDs().allSatisfy({ $0 == signedIn.id }) else {
+                throw AuthClientError.accountMismatch
+            }
+        } catch {
             try? await client.signOut()
-            throw AuthClientError.accountMismatch
+            session.clear()
+            throw error
         }
-        account = signedIn
+        session.accept(signedIn)
         try await syncNow()
         didChange()
     }
@@ -138,16 +157,15 @@ struct SyncSettingsView: View {
 
     private func signOut() async throws {
         guard let baseURL else { throw AuthClientError.syncUnavailable }
-        try await AuthClient(baseURL: baseURL).signOut()
-        account = nil
+        try await session.signOut(using: AuthClient(baseURL: baseURL))
         didChange()
     }
 
     private func deleteAccount() async throws {
         guard let baseURL else { throw AuthClientError.syncUnavailable }
         try await AuthClient(baseURL: baseURL).deleteAccount()
+        session.clear()
         try repository.makeAllLocalOnly()
-        account = nil
         didChange()
     }
 }

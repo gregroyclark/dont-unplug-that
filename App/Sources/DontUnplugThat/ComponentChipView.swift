@@ -4,7 +4,6 @@ import SwiftUI
 struct ComponentChipView: View {
     let component: GuideComponent
     @Binding var selectedDisplayNumber: Int
-    @Binding var activePhotoIndex: Int
 
     var isSelected: Bool {
         selectedDisplayNumber == component.displayNumber
@@ -42,6 +41,5 @@ struct ComponentChipView: View {
 
     func selectComponent() {
         selectedDisplayNumber = component.displayNumber
-        activePhotoIndex = component.photoIndex
     }
 }

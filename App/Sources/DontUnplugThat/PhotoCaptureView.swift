@@ -6,6 +6,7 @@ struct PhotoCaptureView: View {
     @Binding var activePhotoIndex: Int
 
     var canCapture = true
+    var allowsEditing = true
 
     @State var showsCamera = false
     @State var showsLibrary = false
@@ -48,13 +49,15 @@ struct PhotoCaptureView: View {
                     .clipShape(.rect(cornerRadius: AppTheme.cardRadius))
                     .accessibilityLabel("Example setup: a speaker, a plant, and a cable")
             } else {
-                HStack {
-                    Text("Your photos")
-                        .font(.system(.title3, design: .rounded, weight: .semibold))
-                    Spacer()
-                    Text("\(photoURLs.count) of 3")
-                        .font(.subheadline)
-                        .foregroundStyle(AppTheme.secondaryInk)
+                if allowsEditing {
+                    HStack {
+                        Text("Your photos")
+                            .font(.system(.title3, design: .rounded, weight: .semibold))
+                        Spacer()
+                        Text("\(photoURLs.count) of 3")
+                            .font(.subheadline)
+                            .foregroundStyle(AppTheme.secondaryInk)
+                    }
                 }
                 ScrollView(.horizontal) {
                     HStack(spacing: AppTheme.standardSpacing) {
@@ -67,43 +70,45 @@ struct PhotoCaptureView: View {
                 .scrollIndicators(.hidden)
             }
 
-            Button { showsCamera = true } label: {
-                AppLabel(photoURLs.isEmpty ? "Take a photo" : "Add another angle", systemImage: "camera")
-                    .font(.system(.headline, design: .rounded))
-                    .frame(maxWidth: .infinity, minHeight: 44.0)
-                    .foregroundStyle(.white)
-            }
-            .buttonStyle(.borderedProminent)
-            #if !os(Android)
-            .buttonBorderShape(.roundedRectangle(radius: 10.0))
-            #endif
-            .disabled(!canAddPhotos)
-            .withMediaPicker(type: .camera, isPresented: $showsCamera, selectedImageURL: $capturedPhotoURL)
+            if allowsEditing {
+                Button { showsCamera = true } label: {
+                    AppLabel(photoURLs.isEmpty ? "Take a photo" : "Add another angle", systemImage: "camera")
+                        .font(.system(.headline, design: .rounded))
+                        .frame(maxWidth: .infinity, minHeight: 44.0)
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.borderedProminent)
+                #if !os(Android)
+                .buttonBorderShape(.roundedRectangle(radius: 10.0))
+                #endif
+                .disabled(!canAddPhotos)
+                .withMediaPicker(type: .camera, isPresented: $showsCamera, selectedImageURL: $capturedPhotoURL)
 
-            Button { showsLibrary = true } label: {
-                AppLabel("Choose photos", systemImage: "photo.on.rectangle")
-                    .font(.system(.body, design: .rounded, weight: .medium))
-                    .frame(maxWidth: .infinity, minHeight: 44.0)
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(canAddPhotos ? AppTheme.accent : AppTheme.secondaryInk)
-            .disabled(!canAddPhotos)
-            .withMediaPicker(type: .library, isPresented: $showsLibrary,
-                             allowsMultipleSelection: true, selectedImageURLs: $pickedLibraryURLs)
-
-            Text(!canCapture ? "Photo analysis must be available before adding photos." : (photoURLs.count < 3 ? "Up to 3 angles. Analyzed on this device." : "All 3 angles added."))
-                .font(.footnote)
-                .foregroundStyle(AppTheme.secondaryInk)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
-
-            if !photoURLs.isEmpty {
-                Button(role: .destructive) { removeActivePhoto() } label: {
-                    AppLabel("Remove selected photo", systemImage: "trash")
-                        .font(.footnote)
+                Button { showsLibrary = true } label: {
+                    AppLabel("Choose photos", systemImage: "photo.on.rectangle")
+                        .font(.system(.body, design: .rounded, weight: .medium))
                         .frame(maxWidth: .infinity, minHeight: 44.0)
                 }
                 .buttonStyle(.plain)
+                .foregroundStyle(canAddPhotos ? AppTheme.accent : AppTheme.secondaryInk)
+                .disabled(!canAddPhotos)
+                .withMediaPicker(type: .library, isPresented: $showsLibrary,
+                                 allowsMultipleSelection: true, selectedImageURLs: $pickedLibraryURLs)
+
+                Text(!canCapture ? "Photo analysis must be available before adding photos." : (photoURLs.count < 3 ? "Up to 3 angles. Analyzed on this device." : "All 3 angles added."))
+                    .font(.footnote)
+                    .foregroundStyle(AppTheme.secondaryInk)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+
+                if !photoURLs.isEmpty {
+                    Button(role: .destructive) { removeActivePhoto() } label: {
+                        AppLabel("Remove selected photo", systemImage: "trash")
+                            .font(.footnote)
+                            .frame(maxWidth: .infinity, minHeight: 44.0)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
         .foregroundStyle(AppTheme.ink)

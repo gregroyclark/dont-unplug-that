@@ -1,6 +1,19 @@
 import DontUnplugThatShared
 import Foundation
 
+struct GuideLibrarySnapshot {
+    var records: [LocalGuideRecord]
+    var unreadableIDs: [UUID]
+}
+
+enum LocalGuideRepositoryError: LocalizedError {
+    case deletionScopeChanged
+
+    var errorDescription: String? {
+        "This guide's sync status changed. Review its deletion options and try again."
+    }
+}
+
 struct LocalGuideRepository: Sendable {
     private struct Index: Codable {
         var ids: [UUID]
@@ -24,6 +37,51 @@ struct LocalGuideRepository: Sendable {
             guard fileManager.fileExists(atPath: url.path) else { return nil }
             return try JSONDecoder().decode(LocalGuideRecord.self, from: Data(contentsOf: url))
         }.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    /// Reading the library is resilient; sync/ownership checks still use strict `all()`.
+    /// Keep unreadable records in place so a partial read never destroys user data.
+    func librarySnapshot() throws -> GuideLibrarySnapshot {
+        var records: [LocalGuideRecord] = []
+        var unreadableIDs: [UUID] = []
+        for id in try loadIndex().ids {
+            do {
+                if let record = try record(id: id) {
+                    records.append(record)
+                } else {
+                    unreadableIDs.append(id)
+                }
+            } catch {
+                unreadableIDs.append(id)
+            }
+        }
+        return GuideLibrarySnapshot(
+            records: records.sorted { $0.updatedAt > $1.updatedAt },
+            unreadableIDs: unreadableIDs
+        )
+    }
+
+    /// A cloud-owned guide always keeps its owner and revision until deletion is synced,
+    /// including when no account can currently be restored on this device.
+    func requestDelete(id: UUID, confirmedLocalOnly: Bool? = nil) throws {
+        guard var record = try record(id: id) else { return }
+        if let confirmedLocalOnly, confirmedLocalOnly != (record.syncState.status == .localOnly) {
+            throw LocalGuideRepositoryError.deletionScopeChanged
+        }
+        switch record.syncState.status {
+        case .localOnly:
+            try remove(id: id)
+        case .synced, .dirty, .pendingUpload:
+            guard let ownerID = record.syncState.ownerID else {
+                throw APIClientError.invalidResponse
+            }
+            let revision = record.syncState.status == .pendingUpload ? 0 : record.syncState.revision
+            guard let revision else { throw APIClientError.invalidResponse }
+            record.syncState = .deletePending(revision, ownerID: ownerID)
+            try update(record)
+        case .deletePending, .conflicted:
+            return
+        }
     }
 
     func record(id: UUID) throws -> LocalGuideRecord? {

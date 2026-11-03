@@ -4,7 +4,6 @@ import SwiftUI
 struct ComponentStripView: View {
     let components: [GuideComponent]
     @Binding var selectedDisplayNumber: Int
-    @Binding var activePhotoIndex: Int
 
     var body: some View {
         VStack(alignment: .leading, spacing: AppTheme.standardSpacing) {
@@ -26,8 +25,7 @@ struct ComponentStripView: View {
                     ForEach(components) { component in
                         ComponentChipView(
                             component: component,
-                            selectedDisplayNumber: $selectedDisplayNumber,
-                            activePhotoIndex: $activePhotoIndex
+                            selectedDisplayNumber: $selectedDisplayNumber
                         )
                     }
                 }
