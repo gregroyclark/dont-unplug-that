@@ -118,6 +118,7 @@ struct SyncSettingsView: View {
             do {
                 try await operation()
             } catch {
+                session.handleAuthenticationFailure(error, using: SecureSessionStore())
                 message = error.localizedDescription
             }
         }

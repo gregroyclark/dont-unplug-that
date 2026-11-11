@@ -67,3 +67,54 @@ func unreadableOwnershipBlocksRestoration() async {
     #expect(session.account == nil)
     #expect(store.token() == "saved-token")
 }
+
+@MainActor @Test("Sync rejection after sign-in clears expired credentials and permits restoration")
+func signedInSessionExpiration() async throws {
+    let store = MemorySessionStore("expired-token")
+    let session = AccountSession()
+    session.accept(restoredAccount)
+    let sync = SyncClient(baseURL: authURL, transport: MockHTTPTransport { _ in
+        HTTPResponse(data: Data(), statusCode: 401, headers: [:])
+    }, sessionStore: store)
+    do {
+        _ = try await sync.snapshot()
+        Issue.record("Expired credentials must be rejected")
+    } catch {
+        #expect(session.handleAuthenticationFailure(error, using: store))
+    }
+    #expect(session.state == .signedOut)
+    #expect(store.token() == nil)
+    #expect(session.message?.contains("Sign in again") == true)
+    store.save(token: "fresh-token")
+    await session.restore(using: AuthClient(baseURL: authURL, transport: MockHTTPTransport { _ in
+        HTTPResponse(data: try JSONEncoder().encode(restoredAccount), statusCode: 200, headers: [:])
+    }, sessionStore: store), ownerIDs: { [restoredAccount.id] })
+    #expect(session.account == restoredAccount)
+}
+
+@MainActor @Test("Transient sync failures never discard an accepted account or credentials")
+func transientSyncFailureKeepsSession() {
+    let store = MemorySessionStore("valid-token")
+    let session = AccountSession()
+    session.accept(restoredAccount)
+    #expect(!session.handleAuthenticationFailure(URLError(.notConnectedToInternet), using: store))
+    #expect(!session.handleAuthenticationFailure(APIClientError.server(status: 503, code: "busy", message: "Retry"), using: store))
+    #expect(session.account == restoredAccount)
+    #expect(store.token() == "valid-token")
+}
+
+private struct FailingCredentialClear: SessionStoring {
+    func token() throws -> String? { "expired-token" }
+    func save(token: String) throws {}
+    func clear() throws { throw CocoaError(.fileWriteNoPermission) }
+}
+
+@MainActor @Test("A credential-clear failure blocks sync and exposes retry instead of claiming sign-out")
+func expirationWithCredentialFailure() {
+    let session = AccountSession()
+    session.accept(restoredAccount)
+    #expect(session.handleAuthenticationFailure(AuthClientError.server(status: 401, message: "Expired"), using: FailingCredentialClear()))
+    #expect(session.state == .temporarilyUnavailable)
+    #expect(session.account == nil)
+    #expect(session.message?.contains("could not be cleared") == true)
+}

@@ -542,11 +542,17 @@ struct ContentView: View {
 
     private func syncWhileLocked(account: Account, baseURL: URL) async throws {
         defer { reloadLibrary() }
-        try await SyncCoordinator(
-            repository: repository,
-            client: SyncClient(baseURL: baseURL),
-            accountID: account.id
-        ).sync()
+        let client = SyncClient(baseURL: baseURL)
+        do {
+            try await SyncCoordinator(
+                repository: repository,
+                client: client,
+                accountID: account.id
+            ).sync()
+        } catch {
+            authentication.handleAuthenticationFailure(error, using: client.sessionStore)
+            throw error
+        }
     }
 
     func openGuide(_ record: LocalGuideRecord) {
@@ -624,6 +630,7 @@ struct ContentView: View {
                 }
                 try await syncWhileLocked(account: account, baseURL: baseURL)
             } catch {
+                authentication.handleAuthenticationFailure(error, using: coordinator.client.sessionStore)
                 syncMessage = error.localizedDescription
             }
         }

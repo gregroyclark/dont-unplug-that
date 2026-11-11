@@ -47,16 +47,7 @@ final class AccountSession {
             }
             accept(restored)
         } catch let error as AuthClientError {
-            if case .server(let status, _) = error, status == 401 {
-                do {
-                    try client.sessionStore.clear()
-                    clear()
-                    message = "Your session expired. Sign in again to resume sync."
-                } catch {
-                    state = .temporarilyUnavailable
-                    message = "Your session could not be cleared. Try again."
-                }
-            } else {
+            if !handleAuthenticationFailure(error, using: client.sessionStore) {
                 state = .temporarilyUnavailable
                 message = error.localizedDescription
             }
@@ -64,6 +55,28 @@ final class AccountSession {
             state = .temporarilyUnavailable
             message = "Sync is temporarily unavailable. Retry here, or reopen the app when connected."
         }
+    }
+
+    /// A session can expire after restoration. Apply the same recovery to every
+    /// authenticated operation; transport and server failures retain credentials.
+    @discardableResult
+    func handleAuthenticationFailure(_ error: Error, using store: any SessionStoring) -> Bool {
+        let expired: Bool
+        switch error {
+        case APIClientError.server(let status, _, _): expired = status == 401
+        case AuthClientError.server(let status, _): expired = status == 401
+        default: expired = false
+        }
+        guard expired else { return false }
+        do {
+            try store.clear()
+            clear()
+            message = "Your session expired. Sign in again to resume sync."
+        } catch {
+            state = .temporarilyUnavailable
+            message = "Your session could not be cleared. Try again."
+        }
+        return true
     }
 
     func signOut(using client: AuthClient) async throws {
