@@ -88,7 +88,7 @@ export async function uploadPhoto(request: Request, env: AuthEnv, guideID: strin
   const existing = await env.GUIDE_PHOTOS.head(photo.r2_key);
   if (existing) {
     if (existing.size === photo.byteCount && existing.customMetadata?.sha256 === photo.sha256) {
-      await requireUploadStillPending(env, owner.id, guideID);
+      await requireUploadStillLive(env, owner.id, guideID);
       return new Response(null, { status: 204 });
     }
     throw new HttpError(409, "photo_exists", "A different photo is already uploaded at this index");
@@ -102,20 +102,22 @@ export async function uploadPhoto(request: Request, env: AuthEnv, guideID: strin
   if (!written) {
     const raced = await env.GUIDE_PHOTOS.head(photo.r2_key);
     if (raced?.size === photo.byteCount && raced.customMetadata?.sha256 === photo.sha256) {
-      await requireUploadStillPending(env, owner.id, guideID);
+      await requireUploadStillLive(env, owner.id, guideID);
       return new Response(null, { status: 204 });
     }
     throw new HttpError(409, "photo_exists", "A different photo is already uploaded at this index");
   }
-  await requireUploadStillPending(env, owner.id, guideID);
+  await requireUploadStillLive(env, owner.id, guideID);
   return new Response(null, { status: 204 });
 }
 
-async function requireUploadStillPending(env: AuthEnv, ownerID: string, guideID: string): Promise<void> {
-  const stillPending = await env.DB.prepare(
-    "SELECT 1 FROM sync_guides g JOIN \"user\" u ON u.id = g.owner_id LEFT JOIN account_deletions d ON d.user_id = g.owner_id WHERE g.owner_id = ? AND g.id = ? AND g.state = 'pending' AND d.user_id IS NULL"
+async function requireUploadStillLive(env: AuthEnv, ownerID: string, guideID: string): Promise<void> {
+  // A retry can activate the immutable photo manifest while this upload finishes.
+  // Activation preserves ownership; only deletion/cancellation warrants cleanup.
+  const stillLive = await env.DB.prepare(
+    "SELECT 1 FROM sync_guides g JOIN \"user\" u ON u.id = g.owner_id LEFT JOIN account_deletions d ON d.user_id = g.owner_id WHERE g.owner_id = ? AND g.id = ? AND d.user_id IS NULL"
   ).bind(ownerID, guideID).first();
-  if (!stillPending) {
+  if (!stillLive) {
     await markGuidePhotoDeletion(env.DB, ownerID, guideID, 3);
     await finishGuidePhotoDeletion(env, ownerID, guideID, 3);
     throw new HttpError(409, "upload_cancelled", "The guide or account was deleted during upload");

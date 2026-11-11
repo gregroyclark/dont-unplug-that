@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { routeWorker } from "../src/router";
 import { cleanupPendingGuidePhotoDeletions } from "../src/sync";
@@ -96,6 +96,44 @@ describe("owner-scoped guide sync", () => {
       workerEnv
     );
     expect(recreate.status).toBe(409);
+  });
+
+  it("preserves active photos when a delayed upload finishes after activation", async () => {
+    await seedOwner("owner-a", "token-a");
+    const photo = await descriptor();
+    const image = validJpeg();
+    const created = await routeWorker(request(`/v1/sync/guides/${guideID}/pending`, "token-a", {
+      body: JSON.stringify({ guide: guide(guideID), photos: [photo] }),
+      headers: { "content-type": "application/json", "if-none-match": "*" },
+      method: "PUT"
+    }), workerEnv);
+    expect(created.status).toBe(201);
+
+    // A timed-out upload may still be running when its retry activates the guide.
+    const put = workerEnv.GUIDE_PHOTOS.put.bind(workerEnv.GUIDE_PHOTOS);
+    const delayedPut = vi.spyOn(workerEnv.GUIDE_PHOTOS, "put").mockImplementationOnce(async (...args) => {
+      const result = await put(...args);
+      const activated = await routeWorker(request(`/v1/sync/guides/${guideID}/activate`, "token-a", {
+        headers: { "if-match": '"0"' }, method: "POST"
+      }), workerEnv);
+      expect(activated.status).toBe(200);
+      return result;
+    });
+    try {
+      const uploaded = await routeWorker(request(`/v1/sync/guides/${guideID}/photos/0`, "token-a", {
+        body: image,
+        headers: { "content-digest": await digest(image), "content-length": String(image.byteLength), "content-type": "image/jpeg" },
+        method: "PUT"
+      }), workerEnv);
+      expect(uploaded.status).toBe(204);
+      const read = await routeWorker(request(`/v1/sync/guides/${guideID}/photos/0`, "token-a"), workerEnv);
+      expect(read.status).toBe(200);
+      expect(new Uint8Array(await read.arrayBuffer())).toEqual(image);
+      expect(await workerEnv.DB.prepare("SELECT 1 FROM guide_photo_deletions WHERE owner_id = ? AND guide_id = ?")
+        .bind("owner-a", guideID).first()).toBeNull();
+    } finally {
+      delayedPut.mockRestore();
+    }
   });
 
   it("enforces conditional whole-guide writers and tombstones prevent resurrection", async () => {
