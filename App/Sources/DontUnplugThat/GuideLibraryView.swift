@@ -75,6 +75,11 @@ struct GuideLibraryView: View {
                         .buttonStyle(.plain)
                         .disabled(record.syncState.status == .deletePending)
 
+                        if let error = record.syncError {
+                            Text(error)
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.warning)
+                        }
                         if let conflict = record.syncState.conflict {
                             GuideConflictView(conflict: conflict, isDisabled: isSyncing) { choice in
                                 resolve(record, choice)

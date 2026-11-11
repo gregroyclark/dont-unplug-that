@@ -61,6 +61,7 @@ struct LocalGuideRecord: Codable, Equatable, Identifiable, Sendable {
     var syncState: LocalGuideSyncState
     var createdAt: Int64
     var updatedAt: Int64
+    var syncError: String? = nil
 
     var id: UUID { guide.id }
 

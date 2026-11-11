@@ -1,6 +1,19 @@
 import DontUnplugThatShared
 import Foundation
 
+struct GuideSyncFailure: Sendable {
+    let id: UUID
+    let message: String
+}
+
+struct SyncQueueError: LocalizedError, Sendable {
+    let failures: [GuideSyncFailure]
+
+    var errorDescription: String? {
+        "\(failures.count) saved guide(s) could not sync. Open Saved guides for details, then retry sync."
+    }
+}
+
 struct SyncCoordinator: Sendable {
     let repository: LocalGuideRepository
     let client: SyncClient
@@ -12,8 +25,9 @@ struct SyncCoordinator: Sendable {
         }
         try enqueueLocalGuides()
         try await reconcile(client.snapshot())
-        try await pushQueue()
+        let failures = try await pushQueue()
         try await reconcile(client.snapshot())
+        if !failures.isEmpty { throw SyncQueueError(failures: failures) }
     }
 
     func requestDelete(id: UUID) throws {
@@ -65,12 +79,15 @@ struct SyncCoordinator: Sendable {
         }
     }
 
-    private func pushQueue() async throws {
+    private func pushQueue() async throws -> [GuideSyncFailure] {
+        var failures: [GuideSyncFailure] = []
         for record in try repository.all() {
+            try Task.checkCancellation()
             do {
                 try await push(record)
             } catch APIClientError.conflict(let current) {
                 var conflicted = record
+                conflicted.syncError = nil
                 conflicted.syncState = .conflicted(
                     LocalGuideConflict(kind: .revision, current: current),
                     ownerID: accountID
@@ -78,13 +95,29 @@ struct SyncCoordinator: Sendable {
                 try repository.update(conflicted)
             } catch APIClientError.deleted {
                 var conflicted = record
+                conflicted.syncError = nil
                 conflicted.syncState = .conflicted(
                     LocalGuideConflict(kind: .deleted, current: nil),
                     ownerID: accountID
                 )
                 try repository.update(conflicted)
+            } catch {
+                if isGlobalFailure(error) { throw error }
+                var failed = record
+                failed.syncError = error.localizedDescription
+                try repository.update(failed)
+                failures.append(GuideSyncFailure(id: record.id, message: error.localizedDescription))
             }
         }
+        return failures
+    }
+
+    private func isGlobalFailure(_ error: Error) -> Bool {
+        if error is CancellationError || error is URLError || error is AuthClientError { return true }
+        if case APIClientError.server(let status, let code, _) = error {
+            return status == 401 || status == 403 || status == 429 || status >= 500 || code == "account_deleting"
+        }
+        return false
     }
 
     private func push(_ record: LocalGuideRecord) async throws {
@@ -97,6 +130,7 @@ struct SyncCoordinator: Sendable {
             }
             let active = try await client.activate(guideID: record.id)
             var updated = record
+            updated.syncError = nil
             updated.guide = active.guide
             updated.photos = active.photos
             updated.syncState = .synced(active.revision, ownerID: accountID)
@@ -107,6 +141,7 @@ struct SyncCoordinator: Sendable {
             }
             let active = try await client.update(record, baseRevision: revision)
             var updated = record
+            updated.syncError = nil
             updated.guide = active.guide
             updated.photos = active.photos
             updated.syncState = .synced(active.revision, ownerID: accountID)
@@ -166,6 +201,7 @@ struct SyncCoordinator: Sendable {
             case .pendingUpload:
                 if sameContent(local, cloud) {
                     var synced = local
+                    synced.syncError = nil
                     synced.guide = cloud.guide
                     synced.photos = cloud.photos
                     synced.syncState = .synced(cloud.revision, ownerID: accountID)

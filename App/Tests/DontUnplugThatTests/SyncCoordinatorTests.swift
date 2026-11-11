@@ -273,3 +273,68 @@ func coordinatorRejectsAccountMismatch() async throws {
         try await coordinator.sync()
     }
 }
+
+@Test("A missing photo fails only its guide, persists a useful error, and clears it after repair")
+func queueContinuesAfterMissingPhoto() async throws {
+    let (repository, root) = try coordinatorRepository()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let broken = coordinatorGuide(title: "Missing photo")
+    let healthy = coordinatorGuide(title: "Healthy")
+    let photo = coordinatorPhoto()
+    try repository.save(guide: healthy, photos: [photo], state: .pendingUpload(ownerID: "owner"))
+    var first = try repository.save(guide: broken, photos: [photo], state: .pendingUpload(ownerID: "owner"))
+    first.updatedAt = Int64.max
+    try JSONEncoder().encode(first).write(to: root.appendingPathComponent("\(broken.id.uuidString.lowercased())/guide.json"))
+    try FileManager.default.removeItem(at: repository.photoURL(guideID: broken.id, index: 0))
+    let transport = MockHTTPTransport { request in
+        let path = request.url?.path ?? ""
+        if path.hasSuffix("/snapshot") {
+            return HTTPResponse(data: try JSONEncoder().encode(GuideSyncSnapshot(guides: [], tombstones: [])), statusCode: 200, headers: [:])
+        }
+        if path.hasSuffix("/pending") { return HTTPResponse(data: Data(), statusCode: 201, headers: [:]) }
+        if path.contains("/photos/") { return HTTPResponse(data: Data(), statusCode: 204, headers: [:]) }
+        let guide = path.contains(broken.id.uuidString) ? broken : healthy
+        return HTTPResponse(data: try JSONEncoder().encode(SyncedGuide(guide: guide, revision: 1, serverModifiedAt: 1, photos: [photo.descriptor])), statusCode: 200, headers: [:])
+    }
+    let coordinator = SyncCoordinator(repository: repository,
+        client: SyncClient(baseURL: URL(string: "https://api.example.com")!, transport: transport, sessionStore: MemorySessionStore("token")), accountID: "owner")
+    do {
+        try await coordinator.sync()
+        Issue.record("The damaged guide must be reported")
+    } catch let error as SyncQueueError {
+        #expect(error.failures.map(\.id) == [broken.id])
+    }
+    #expect(try repository.record(id: healthy.id)?.syncState.status == .synced)
+    #expect(try LocalGuideRepository(rootURL: root).record(id: broken.id)?.syncError != nil)
+    try photo.data.write(to: repository.photoURL(guideID: broken.id, index: 0))
+    try await coordinator.sync()
+    #expect(try repository.record(id: broken.id)?.syncError == nil)
+    #expect(try repository.record(id: broken.id)?.syncState.status == .synced)
+}
+
+private actor QueueAttempts {
+    var count = 0
+    func record() { count += 1 }
+}
+
+@Test("Authentication and service-wide failures stop the queue", arguments: [401, 429, 503])
+func queueStopsForGlobalFailure(status: Int) async throws {
+    let (repository, root) = try coordinatorRepository()
+    defer { try? FileManager.default.removeItem(at: root) }
+    for _ in 0..<2 {
+        try repository.save(guide: coordinatorGuide(), photos: [coordinatorPhoto()], state: .pendingUpload(ownerID: "owner"))
+    }
+    let attempts = QueueAttempts()
+    let transport = MockHTTPTransport { request in
+        if request.url?.path.hasSuffix("/snapshot") == true {
+            return HTTPResponse(data: try JSONEncoder().encode(GuideSyncSnapshot(guides: [], tombstones: [])), statusCode: 200, headers: [:])
+        }
+        await attempts.record()
+        return HTTPResponse(data: Data(), statusCode: status, headers: [:])
+    }
+    let coordinator = SyncCoordinator(repository: repository,
+        client: SyncClient(baseURL: URL(string: "https://api.example.com")!, transport: transport, sessionStore: MemorySessionStore("token")), accountID: "owner")
+    await #expect(throws: APIClientError.self) { try await coordinator.sync() }
+    #expect(await attempts.count == 1)
+    #expect(try repository.all().allSatisfy { $0.syncError == nil })
+}
