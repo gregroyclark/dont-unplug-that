@@ -40,11 +40,14 @@ model download service, or public photo upload was added.
 - Android inference decodes at most 1600 pixels on the longest side, applies EXIF
   orientation, releases completed inference bitmaps, and checks for empty candidates.
 
-Android currently requests JSON through its prompt and validates it afterward.
-ML Kit offers structured output; adopting that requires its schema/KSP integration
-and testing the generated Kotlin path. It is a reliability improvement to evaluate,
-not a solution for unsupported hardware. Neither structured output nor valid
-coordinates prove that an identification or unplugging explanation is correct.
+Android uses `Skip/StructuredGuide.kt` for typed output when the pinned ML Kit
+client reports that capability. The annotated payloads use KSP 2.3.6 and the
+1.0.0-alpha1 schema compiler. Unsupported devices retain the validated JSON path;
+failed or incomplete typed responses surface an error instead of silently running
+a second inference. Both paths still pass through Swift's photo/index validation.
+Neither structured output nor valid coordinates prove that an identification or
+unplugging explanation is correct. Full Skip/native integration and physical-device
+inference remain acceptance gates; container Kotlin checks do not establish either.
 
 ## Acceptance gates, in order
 

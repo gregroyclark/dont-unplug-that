@@ -8,3 +8,5 @@
 -keep class * implements skip.bridge.** { *; }
 -keep class **._ModuleBundleAccessor_* { *; }
 -keep class dont.unplug.that.** { *; }
+# ML Kit discovers KSP-generated schema metadata and payload properties at runtime.
+-keep @com.google.mlkit.genai.schema.annotations.Generable class * { *; }

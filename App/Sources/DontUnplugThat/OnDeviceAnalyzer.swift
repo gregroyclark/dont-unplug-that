@@ -335,7 +335,6 @@ import com.google.mlkit.genai.common.FeatureStatus
 import com.google.mlkit.genai.prompt.Generation
 import com.google.mlkit.genai.prompt.content
 import com.google.mlkit.genai.prompt.generateContentRequest
-import java.lang.IllegalStateException
 
 // Throw service failures across the Skip bridge so they remain distinct from UNAVAILABLE.
 func androidModelStatus() async throws -> String {
@@ -393,10 +392,6 @@ func analyzeWithGeminiNano(photoURLStrings: [String], prompt: String) async thro
         }
         text(prompt)
     }
-    let response = try await model.generateContent(generateContentRequest(requestContent))
-    guard !response.candidates.isEmpty() else {
-        throw IllegalStateException("The model returned no guide. Try a clearer photo.")
-    }
-    return response.candidates[0].text
+    return try await generateStructuredGuide(model: model, request: generateContentRequest(requestContent))
 }
 #endif
