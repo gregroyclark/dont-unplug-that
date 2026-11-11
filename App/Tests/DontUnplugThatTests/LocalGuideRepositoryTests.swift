@@ -238,3 +238,48 @@ func stagedNewGuideRecovery(incomplete: Bool) throws {
         #expect(throws: (any Error).self) { try restarted.syncOwnerIDs() }
     }
 }
+
+@Test("Interrupted local deletion finishes before ownership checks, even if its index is stale or corrupt", arguments: [0, 1, 2])
+func interruptedRemovalRecovers(indexState: Int) throws {
+    let root = URL.temporaryDirectory.appendingPathComponent("dut-remove-recovery-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let repository = LocalGuideRepository(rootURL: root)
+    let removed = repositoryGuide(title: "Remove this guide")
+    let retained = repositoryGuide(title: "Keep this guide")
+    try repository.save(guide: removed, photos: [repositoryPhoto()], state: .synced(1, ownerID: "old-owner"))
+    let original = try repository.save(guide: retained, photos: [repositoryPhoto()], state: .localOnly)
+    let removal = root.appendingPathComponent(".\(removed.id.uuidString).removing")
+    try FileManager.default.moveItem(at: root.appendingPathComponent(removed.id.uuidString.lowercased()), to: removal)
+    let index = root.appendingPathComponent("index.json")
+    if indexState == 1 {
+        try JSONEncoder().encode(["ids": [retained.id]]).write(to: index)
+    } else if indexState == 2 {
+        try Data("interrupted index".utf8).write(to: index)
+    }
+
+    let restarted = LocalGuideRepository(rootURL: root)
+    let snapshot = try restarted.librarySnapshot()
+    #expect(snapshot.records == [original])
+    #expect(snapshot.unreadableIDs.isEmpty)
+    #expect(try restarted.syncOwnerIDs().isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: removal.path))
+    #expect(try restarted.all() == [original])
+    #expect(try Data(contentsOf: restarted.photoURL(guideID: retained.id, index: 0)) == repositoryPhoto().data)
+}
+
+@Test("Deletion recovery preserves both copies if a guide was independently restored")
+func ambiguousRemovalPreservesRestoredGuide() throws {
+    let root = URL.temporaryDirectory.appendingPathComponent("dut-remove-ambiguous-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let repository = LocalGuideRepository(rootURL: root)
+    let guide = repositoryGuide()
+    try repository.save(guide: guide, photos: [repositoryPhoto()], state: .localOnly)
+    let final = root.appendingPathComponent(guide.id.uuidString.lowercased())
+    let removal = root.appendingPathComponent(".\(guide.id.uuidString).removing")
+    try FileManager.default.copyItem(at: final, to: removal)
+    let index = try Data(contentsOf: root.appendingPathComponent("index.json"))
+
+    #expect(throws: CocoaError.self) { try LocalGuideRepository(rootURL: root).all() }
+    #expect(try Data(contentsOf: root.appendingPathComponent("index.json")) == index)
+    #expect(try Data(contentsOf: final.appendingPathComponent("guide.json")) == Data(contentsOf: removal.appendingPathComponent("guide.json")))
+}

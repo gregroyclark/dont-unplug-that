@@ -215,12 +215,18 @@ struct LocalGuideRepository: Sendable {
         defer { Self.accessLock.unlock() }
         try recoverStorage()
         let directory = guideDirectory(id)
+        let removal = rootURL.appendingPathComponent(".\(id.uuidString).removing", isDirectory: true)
         if fileManager.fileExists(atPath: directory.path) {
-            try fileManager.removeItem(at: directory)
+            // The rename records deletion intent before changing either the
+            // index or photo bytes. Recovery can finish either interrupted step.
+            try fileManager.moveItem(at: directory, to: removal)
         }
         var index = try loadIndex()
         index.ids.removeAll { $0 == id }
         try writeIndex(index)
+        if fileManager.fileExists(atPath: removal.path) {
+            try fileManager.removeItem(at: removal)
+        }
     }
 
     func makeAllLocalOnly() throws {
@@ -332,14 +338,24 @@ struct LocalGuideRepository: Sendable {
         guard fileManager.fileExists(atPath: rootURL.path) else { return }
         let entries = try fileManager.contentsOfDirectory(at: rootURL, includingPropertiesForKeys: nil)
         var discovered = Set<UUID>()
+        var removals: [UUID: URL] = [:]
         for entry in entries {
             let name = entry.lastPathComponent
+            if name.hasPrefix("."), name.hasSuffix(".removing"),
+               let id = UUID(uuidString: String(name.dropFirst().dropLast(".removing".count))) {
+                removals[id] = entry
+            }
             if let id = UUID(uuidString: name) { discovered.insert(id) }
             guard name.hasPrefix("."), name.hasSuffix(".backup") || name.hasSuffix(".staging") else { continue }
             let parts = name.split(separator: ".")
             if let first = parts.first, let id = UUID(uuidString: String(first)) { discovered.insert(id) }
         }
-        for id in discovered {
+        for id in removals.keys where fileManager.fileExists(atPath: guideDirectory(id).path) {
+            // An independently restored/recreated guide is ambiguous. Preserve
+            // both copies instead of deleting an unexpected replacement.
+            throw CocoaError(.fileWriteFileExists)
+        }
+        for id in discovered.subtracting(removals.keys) {
             let final = guideDirectory(id)
             let backup = rootURL.appendingPathComponent(".\(id.uuidString).backup")
             let staging = rootURL.appendingPathComponent(".\(id.uuidString).staging")
@@ -366,9 +382,13 @@ struct LocalGuideRepository: Sendable {
         }
         // Retain missing indexed IDs: ownership checks must fail closed if their
         // metadata is unavailable, while the library can show healthy records.
-        let ids = Set(previous.ids).union(discovered).sorted { $0.uuidString < $1.uuidString }
+        let ids = Set(previous.ids).union(discovered).subtracting(removals.keys)
+            .sorted { $0.uuidString < $1.uuidString }
         if ids != previous.ids || !fileManager.fileExists(atPath: indexURL.path) {
             try writeIndex(Index(ids: ids))
+        }
+        for removal in removals.values {
+            try fileManager.removeItem(at: removal)
         }
     }
 
