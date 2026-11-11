@@ -15,6 +15,9 @@ enum LocalGuideRepositoryError: LocalizedError {
 }
 
 struct LocalGuideRepository: Sendable {
+    // Repository values can share a directory. Recovery and a write must never
+    // interleave, including when sync and local saving run on different executors.
+    private static let accessLock = NSRecursiveLock()
     private struct Index: Codable {
         var ids: [UUID]
     }
@@ -31,10 +34,12 @@ struct LocalGuideRepository: Sendable {
     }
 
     func all() throws -> [LocalGuideRecord] {
+        Self.accessLock.lock()
+        defer { Self.accessLock.unlock() }
+        try recoverStorage()
         let ids = try loadIndex().ids
-        return try ids.compactMap { id in
+        return try ids.map { id in
             let url = recordURL(id)
-            guard fileManager.fileExists(atPath: url.path) else { return nil }
             return try JSONDecoder().decode(LocalGuideRecord.self, from: Data(contentsOf: url))
         }.sorted { $0.updatedAt > $1.updatedAt }
     }
@@ -42,11 +47,14 @@ struct LocalGuideRepository: Sendable {
     /// Reading the library is resilient; sync/ownership checks still use strict `all()`.
     /// Keep unreadable records in place so a partial read never destroys user data.
     func librarySnapshot() throws -> GuideLibrarySnapshot {
+        Self.accessLock.lock()
+        defer { Self.accessLock.unlock() }
+        try recoverStorage()
         var records: [LocalGuideRecord] = []
         var unreadableIDs: [UUID] = []
         for id in try loadIndex().ids {
             do {
-                if let record = try record(id: id) {
+                if let record = try readRecord(id: id) {
                     records.append(record)
                 } else {
                     unreadableIDs.append(id)
@@ -64,6 +72,8 @@ struct LocalGuideRepository: Sendable {
     /// A cloud-owned guide always keeps its owner and revision until deletion is synced,
     /// including when no account can currently be restored on this device.
     func requestDelete(id: UUID, confirmedLocalOnly: Bool? = nil) throws {
+        Self.accessLock.lock()
+        defer { Self.accessLock.unlock() }
         guard var record = try record(id: id) else { return }
         if let confirmedLocalOnly, confirmedLocalOnly != (record.syncState.status == .localOnly) {
             throw LocalGuideRepositoryError.deletionScopeChanged
@@ -85,6 +95,13 @@ struct LocalGuideRepository: Sendable {
     }
 
     func record(id: UUID) throws -> LocalGuideRecord? {
+        Self.accessLock.lock()
+        defer { Self.accessLock.unlock() }
+        try recoverStorage()
+        return try readRecord(id: id)
+    }
+
+    private func readRecord(id: UUID) throws -> LocalGuideRecord? {
         let url = recordURL(id)
         guard fileManager.fileExists(atPath: url.path) else { return nil }
         return try JSONDecoder().decode(LocalGuideRecord.self, from: Data(contentsOf: url))
@@ -112,9 +129,12 @@ struct LocalGuideRepository: Sendable {
         state: LocalGuideSyncState,
         createdAt: Int64? = nil
     ) throws -> LocalGuideRecord {
+        Self.accessLock.lock()
+        defer { Self.accessLock.unlock() }
         let descriptors = photos.map(\.descriptor)
         try PendingGuideUpload(guide: guide, photos: descriptors).validate()
         try ensureRoot()
+        try recoverStorage()
 
         let now = millisecondsSince1970()
         let record = LocalGuideRecord(
@@ -127,7 +147,7 @@ struct LocalGuideRepository: Sendable {
         let finalDirectory = guideDirectory(guide.id)
         let stagingDirectory = rootURL.appendingPathComponent(".\(guide.id.uuidString).staging", isDirectory: true)
         if fileManager.fileExists(atPath: stagingDirectory.path) {
-            try fileManager.removeItem(at: stagingDirectory)
+            try preserveRecoveryCopy(stagingDirectory)
         }
         let stagingPhotos = stagingDirectory.appendingPathComponent("photos", isDirectory: true)
         try fileManager.createDirectory(at: stagingPhotos, withIntermediateDirectories: true)
@@ -145,7 +165,7 @@ struct LocalGuideRepository: Sendable {
         let backupDirectory = rootURL.appendingPathComponent(".\(guide.id.uuidString).backup", isDirectory: true)
         let hadExistingRecord = fileManager.fileExists(atPath: finalDirectory.path)
         if fileManager.fileExists(atPath: backupDirectory.path) {
-            try fileManager.removeItem(at: backupDirectory)
+            try preserveRecoveryCopy(backupDirectory)
         }
         if hadExistingRecord {
             try fileManager.moveItem(at: finalDirectory, to: backupDirectory)
@@ -178,6 +198,9 @@ struct LocalGuideRepository: Sendable {
     }
 
     func update(_ record: LocalGuideRecord) throws {
+        Self.accessLock.lock()
+        defer { Self.accessLock.unlock() }
+        try recoverStorage()
         guard fileManager.fileExists(atPath: guideDirectory(record.id).path) else {
             throw CocoaError(.fileNoSuchFile)
         }
@@ -187,6 +210,9 @@ struct LocalGuideRepository: Sendable {
     }
 
     func remove(id: UUID) throws {
+        Self.accessLock.lock()
+        defer { Self.accessLock.unlock() }
+        try recoverStorage()
         let directory = guideDirectory(id)
         if fileManager.fileExists(atPath: directory.path) {
             try fileManager.removeItem(at: directory)
@@ -197,6 +223,8 @@ struct LocalGuideRepository: Sendable {
     }
 
     func makeAllLocalOnly() throws {
+        Self.accessLock.lock()
+        defer { Self.accessLock.unlock() }
         for var record in try all() {
             record.syncState = .localOnly
             try update(record)
@@ -208,6 +236,8 @@ struct LocalGuideRepository: Sendable {
     }
 
     func cloneAsLocalOnly(_ record: LocalGuideRecord) throws -> LocalGuideRecord {
+        Self.accessLock.lock()
+        defer { Self.accessLock.unlock() }
         var guide = record.guide
         guide.id = UUID()
         let photos = try record.photos.map { descriptor in
@@ -239,6 +269,74 @@ struct LocalGuideRepository: Sendable {
 
     private var indexURL: URL {
         rootURL.appendingPathComponent("index.json")
+    }
+
+    /// Restore the last installed copy, or finish a complete new save. Keep all
+    /// ambiguous leftovers outside the transaction paths rather than deleting them.
+    private func recoverStorage() throws {
+        guard fileManager.fileExists(atPath: rootURL.path) else { return }
+        let entries = try fileManager.contentsOfDirectory(at: rootURL, includingPropertiesForKeys: nil)
+        var discovered = Set<UUID>()
+        for entry in entries {
+            let name = entry.lastPathComponent
+            if let id = UUID(uuidString: name) { discovered.insert(id) }
+            guard name.hasPrefix("."), name.hasSuffix(".backup") || name.hasSuffix(".staging") else { continue }
+            let parts = name.split(separator: ".")
+            if let first = parts.first, let id = UUID(uuidString: String(first)) { discovered.insert(id) }
+        }
+        for id in discovered {
+            let final = guideDirectory(id)
+            let backup = rootURL.appendingPathComponent(".\(id.uuidString).backup")
+            let staging = rootURL.appendingPathComponent(".\(id.uuidString).staging")
+            if !fileManager.fileExists(atPath: final.path) {
+                if fileManager.fileExists(atPath: backup.path) {
+                    try fileManager.moveItem(at: backup, to: final)
+                } else if completeStagedRecord(at: staging, id: id) {
+                    try fileManager.moveItem(at: staging, to: final)
+                }
+            }
+            if fileManager.fileExists(atPath: final.path) {
+                for leftover in [backup, staging] where fileManager.fileExists(atPath: leftover.path) {
+                    try preserveRecoveryCopy(leftover)
+                }
+            }
+        }
+
+        let previous: Index
+        do {
+            previous = try loadIndex()
+        } catch is DecodingError {
+            try preserveRecoveryCopy(indexURL)
+            previous = Index(ids: [])
+        }
+        // Retain missing indexed IDs: ownership checks must fail closed if their
+        // metadata is unavailable, while the library can show healthy records.
+        let ids = Set(previous.ids).union(discovered).sorted { $0.uuidString < $1.uuidString }
+        if ids != previous.ids || !fileManager.fileExists(atPath: indexURL.path) {
+            try writeIndex(Index(ids: ids))
+        }
+    }
+
+    private func completeStagedRecord(at directory: URL, id: UUID) -> Bool {
+        do {
+            let record = try JSONDecoder().decode(LocalGuideRecord.self,
+                from: Data(contentsOf: directory.appendingPathComponent("guide.json")))
+            guard record.id == id else { return false }
+            try PendingGuideUpload(guide: record.guide, photos: record.photos).validate()
+            for photo in record.photos {
+                let data = try Data(contentsOf: directory.appendingPathComponent("photos/\(photo.index).jpg"))
+                guard data.count == photo.byteCount, PortableDigest.sha256Base64(data) == photo.sha256 else { return false }
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func preserveRecoveryCopy(_ url: URL) throws {
+        let recovery = rootURL.appendingPathComponent("Recovery", isDirectory: true)
+        try fileManager.createDirectory(at: recovery, withIntermediateDirectories: true)
+        try fileManager.moveItem(at: url, to: recovery.appendingPathComponent("\(UUID().uuidString)-\(url.lastPathComponent)"))
     }
 
     private func loadIndex() throws -> Index {

@@ -148,3 +148,93 @@ func changedDeletionScopeRequiresConfirmation() throws {
     }
     #expect(try repository.record(id: guide.id)?.syncState == .synced(1, ownerID: "owner"))
 }
+
+@Test("An interrupted replacement restores its backup and preserves the staged copy")
+func interruptedReplacementRecovers() throws {
+    let root = URL.temporaryDirectory.appendingPathComponent("dut-recovery-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let repository = LocalGuideRepository(rootURL: root)
+    let guide = repositoryGuide()
+    let original = try repository.save(guide: guide, photos: [repositoryPhoto()], state: .synced(2, ownerID: "owner"))
+    let final = root.appendingPathComponent(guide.id.uuidString.lowercased())
+    let staging = root.appendingPathComponent(".\(guide.id.uuidString).staging")
+    let backup = root.appendingPathComponent(".\(guide.id.uuidString).backup")
+    try FileManager.default.copyItem(at: final, to: staging)
+    var replacement = original
+    replacement.guide.title = "Replacement"
+    try JSONEncoder().encode(replacement).write(to: staging.appendingPathComponent("guide.json"))
+    try FileManager.default.moveItem(at: final, to: backup)
+
+    let restarted = LocalGuideRepository(rootURL: root)
+    #expect(try restarted.all() == [original])
+    let preserved = try FileManager.default.contentsOfDirectory(at: root.appendingPathComponent("Recovery"), includingPropertiesForKeys: nil)
+    #expect(preserved.count == 1)
+    #expect(try JSONDecoder().decode(LocalGuideRecord.self, from: Data(contentsOf: preserved[0].appendingPathComponent("guide.json"))) == replacement)
+    #expect(try restarted.all() == [original])
+    try restarted.remove(id: guide.id)
+    #expect(try restarted.all().isEmpty)
+}
+
+@Test("Recovery indexes an installed replacement without restoring its older backup")
+func installedReplacementWins() throws {
+    let root = URL.temporaryDirectory.appendingPathComponent("dut-recovery-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let repository = LocalGuideRepository(rootURL: root)
+    let guide = repositoryGuide()
+    var installed = try repository.save(guide: guide, photos: [repositoryPhoto()], state: .localOnly)
+    let final = root.appendingPathComponent(guide.id.uuidString.lowercased())
+    try FileManager.default.copyItem(at: final, to: root.appendingPathComponent(".\(guide.id.uuidString).backup"))
+    installed.guide.title = "Installed replacement"
+    try JSONEncoder().encode(installed).write(to: final.appendingPathComponent("guide.json"))
+    try FileManager.default.removeItem(at: root.appendingPathComponent("index.json"))
+    #expect(try LocalGuideRepository(rootURL: root).all() == [installed])
+}
+
+@Test("Missing and corrupt indexes recover healthy guides without hiding unreadable ownership", arguments: [false, true])
+func rebuildLibraryIndex(corruptIndex: Bool) throws {
+    let root = URL.temporaryDirectory.appendingPathComponent("dut-recovery-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let repository = LocalGuideRepository(rootURL: root)
+    let healthy = repositoryGuide()
+    let damaged = repositoryGuide()
+    try repository.save(guide: healthy, photos: [repositoryPhoto()], state: .localOnly)
+    try repository.save(guide: damaged, photos: [repositoryPhoto()], state: .synced(1, ownerID: "owner"))
+    try Data("broken record".utf8).write(to: root.appendingPathComponent("\(damaged.id.uuidString.lowercased())/guide.json"))
+    let index = root.appendingPathComponent("index.json")
+    if corruptIndex {
+        try Data("broken index".utf8).write(to: index)
+    } else {
+        try FileManager.default.removeItem(at: index)
+    }
+    let restarted = LocalGuideRepository(rootURL: root)
+    let snapshot = try restarted.librarySnapshot()
+    #expect(snapshot.records.map(\.id) == [healthy.id])
+    #expect(snapshot.unreadableIDs == [damaged.id])
+    #expect(throws: (any Error).self) { try restarted.syncOwnerIDs() }
+    if corruptIndex {
+        let copies = try FileManager.default.contentsOfDirectory(at: root.appendingPathComponent("Recovery"), includingPropertiesForKeys: nil)
+        #expect(copies.count == 1)
+        #expect(try Data(contentsOf: copies[0]) == Data("broken index".utf8))
+    }
+}
+
+@Test("A staged new save is recovered only when all photo bytes are intact", arguments: [false, true])
+func stagedNewGuideRecovery(incomplete: Bool) throws {
+    let root = URL.temporaryDirectory.appendingPathComponent("dut-recovery-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let repository = LocalGuideRepository(rootURL: root)
+    let guide = repositoryGuide()
+    try repository.save(guide: guide, photos: [repositoryPhoto()], state: .localOnly)
+    let staging = root.appendingPathComponent(".\(guide.id.uuidString).staging")
+    try FileManager.default.moveItem(at: root.appendingPathComponent(guide.id.uuidString.lowercased()), to: staging)
+    try FileManager.default.removeItem(at: root.appendingPathComponent("index.json"))
+    if incomplete { try Data([0]).write(to: staging.appendingPathComponent("photos/0.jpg")) }
+    let restarted = LocalGuideRepository(rootURL: root)
+    let snapshot = try restarted.librarySnapshot()
+    #expect(snapshot.records.map(\.id) == (incomplete ? [] : [guide.id]))
+    #expect(snapshot.unreadableIDs == (incomplete ? [guide.id] : []))
+    if incomplete {
+        #expect(FileManager.default.fileExists(atPath: staging.path))
+        #expect(throws: (any Error).self) { try restarted.syncOwnerIDs() }
+    }
+}
