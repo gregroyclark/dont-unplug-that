@@ -87,4 +87,21 @@ final class AccountSession {
             message = "Signed out on this device. The remote session could not be ended."
         }
     }
+
+    @discardableResult
+    func resumeDeletion(using client: AuthClient, repository: LocalGuideRepository) async throws -> Bool {
+        guard try repository.pendingAccountDeletion() != nil else { return false }
+        state = .temporarilyUnavailable
+        do {
+            try await AccountDeletionCoordinator(repository: repository, client: client).resume()
+            clear()
+            message = "Account deleted. Your saved guides remain on this device."
+            return true
+        } catch {
+            if !handleAuthenticationFailure(error, using: client.sessionStore) {
+                message = "Account deletion needs to finish. Retry the connection to continue. Your local guides are preserved."
+            }
+            throw error
+        }
+    }
 }

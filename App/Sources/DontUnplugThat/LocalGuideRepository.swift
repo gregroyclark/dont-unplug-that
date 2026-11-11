@@ -232,7 +232,40 @@ struct LocalGuideRepository: Sendable {
     }
 
     func syncOwnerIDs() throws -> Set<String> {
-        Set(try all().compactMap(\.syncState.ownerID))
+        Self.accessLock.lock()
+        defer { Self.accessLock.unlock() }
+        var owners = Set(try all().compactMap(\.syncState.ownerID))
+        if let deletion = try pendingAccountDeletion() { owners.insert(deletion.ownerID) }
+        return owners
+    }
+
+    func pendingAccountDeletion() throws -> AccountDeletionProgress? {
+        Self.accessLock.lock()
+        defer { Self.accessLock.unlock() }
+        let url = rootURL.appendingPathComponent("account-deletion.json")
+        guard fileManager.fileExists(atPath: url.path) else { return nil }
+        return try JSONDecoder().decode(AccountDeletionProgress.self, from: Data(contentsOf: url))
+    }
+
+    func saveAccountDeletion(_ progress: AccountDeletionProgress?) throws {
+        Self.accessLock.lock()
+        defer { Self.accessLock.unlock() }
+        try ensureRoot()
+        let url = rootURL.appendingPathComponent("account-deletion.json")
+        if let progress {
+            try JSONEncoder().encode(progress).write(to: url, options: .atomic)
+        } else if fileManager.fileExists(atPath: url.path) {
+            try fileManager.removeItem(at: url)
+        }
+    }
+
+    func makeGuidesLocalOnly(ownerID: String) throws {
+        Self.accessLock.lock()
+        defer { Self.accessLock.unlock() }
+        for var record in try all() where record.syncState.ownerID == ownerID {
+            record.syncState = .localOnly
+            try update(record)
+        }
     }
 
     func cloneAsLocalOnly(_ record: LocalGuideRecord) throws -> LocalGuideRecord {

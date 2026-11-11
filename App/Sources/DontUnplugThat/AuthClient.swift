@@ -119,16 +119,19 @@ struct AuthClient: Sendable {
         }
     }
 
-    func deleteAccount() async throws {
-        var request = try authorizedRequest(path: "v1/account")
+    func deleteAccount(receipt: String) async throws {
+        var request = URLRequest(url: baseURL.appendingPathComponent("v1/account"))
+        if let token = try sessionStore.token(), !token.isEmpty {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
         request.httpMethod = "DELETE"
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(["confirmation": "DELETE"])
+        request.httpBody = try JSONEncoder().encode(["confirmation": "DELETE", "receipt": receipt])
         let response = try await transport.send(request)
         guard response.statusCode == 204 else {
             throw authError(response)
         }
-        try sessionStore.clear()
     }
 
     private func authorizedRequest(path: String) throws -> URLRequest {

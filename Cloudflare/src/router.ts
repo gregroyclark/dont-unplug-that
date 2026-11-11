@@ -1,6 +1,6 @@
 import { completeMobileAuth, exchangeMobileAuth, startMobileAuth } from "./auth-handoff";
 import { AuthEnv, createAuth } from "./auth";
-import { errorResponse, HttpError, jsonBody, notFound, record } from "./http";
+import { errorResponse, HttpError, jsonBody, notFound, record, sha256 } from "./http";
 import { accountProvider, cleanupPendingAccountDeletions, requireRecentSession, requireSession, revokeProviderGrant } from "./session";
 import { activatePending, cancelPending, createPending, deleteGuide, readPhoto, snapshot, updateGuide, uploadPhoto } from "./sync";
 
@@ -72,7 +72,8 @@ async function signOut(request: Request, env: AuthEnv, url: URL): Promise<Respon
 }
 
 async function account(request: Request, env: AuthEnv): Promise<Response> {
-  const owner = await requireSession(request, env);
+  // Reauthentication may be needed to finish an interrupted account deletion.
+  const owner = await requireSession(request, env, true);
   const provider = await accountProvider(env, owner.id);
   return Response.json({ email: owner.email, id: owner.id, name: owner.name, provider: provider.provider });
 }
@@ -80,6 +81,13 @@ async function account(request: Request, env: AuthEnv): Promise<Response> {
 async function deleteAccount(request: Request, env: AuthEnv): Promise<Response> {
   const body = record(await jsonBody(request));
   if (body.confirmation !== "DELETE") throw new HttpError(400, "confirmation_required", "confirmation must equal DELETE");
+  if (body.receipt !== undefined && (typeof body.receipt !== "string" || !/^[a-fA-F0-9]{64}$/.test(body.receipt))) {
+    throw new HttpError(400, "invalid_receipt", "A deletion receipt must contain 64 hexadecimal characters");
+  }
+  const receiptHash = typeof body.receipt === "string" ? await sha256(body.receipt) : undefined;
+  if (receiptHash && await env.DB.prepare("SELECT 1 FROM account_deletion_receipts WHERE receipt_hash = ?").bind(receiptHash).first()) {
+    return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
+  }
   const owner = await requireSession(request, env, true);
   requireRecentSession(owner);
   await env.DB.prepare(
@@ -97,7 +105,16 @@ async function deleteAccount(request: Request, env: AuthEnv): Promise<Response> 
       throw new HttpError(503, "account_deletion_unavailable", "Provider revocation could not be recorded");
     }
   }
-  const deleted = await env.DB.prepare('DELETE FROM "user" WHERE id = ?').bind(owner.id).run();
+  const statements = [];
+  if (receiptHash) {
+    statements.push(env.DB.prepare(
+      'INSERT OR IGNORE INTO account_deletion_receipts (receipt_hash, completed_at_ms) SELECT ?, ? FROM "user" WHERE id = ?'
+    ).bind(receiptHash, Date.now(), owner.id));
+  }
+  statements.push(env.DB.prepare('DELETE FROM "user" WHERE id = ?').bind(owner.id));
+  // D1 batches are transactional: never confirm deletion unless it committed.
+  const results = await env.DB.batch(statements);
+  const deleted = results[results.length - 1]!;
   if (deleted.meta.changes < 1) throw new HttpError(503, "account_deletion_unavailable", "The account could not be deleted");
   await cleanupPendingAccountDeletions(env);
   return new Response(null, { status: 204 });

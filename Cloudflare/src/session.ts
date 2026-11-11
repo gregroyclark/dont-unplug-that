@@ -114,7 +114,7 @@ export async function deleteOwnerObjects(bucket: R2Bucket, ownerID: string): Pro
 }
 
 export async function cleanupPendingAccountDeletions(env: AuthEnv, maximum = 10): Promise<void> {
-  const deletions = await env.DB.prepare("SELECT user_id FROM account_deletions ORDER BY started_at_ms LIMIT ?")
+  const deletions = await env.DB.prepare('SELECT user_id FROM account_deletions d WHERE provider_revoked = 1 AND NOT EXISTS (SELECT 1 FROM "user" u WHERE u.id = d.user_id) ORDER BY started_at_ms LIMIT ?')
     .bind(maximum)
     .all<{ user_id: string }>();
   for (const deletion of deletions.results) {

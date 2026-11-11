@@ -105,6 +105,12 @@ Vapor executable is deployed unchanged in one Cloudflare Container and receives
 only exact `/health` and `/v1/guides/analyze` fixture requests with credentials
 stripped. Cloudflare Containers require the Workers Paid plan.
 
+Account deletion keeps a local progress journal until server deletion, local
+ownership cleanup, and credential removal all finish. The Worker stores only a
+hash of an opaque completion receipt so an interrupted device can confirm a lost
+response after its account is gone. Apply `0003_account_deletion_receipts.sql`
+and deploy the updated Worker before releasing the app's deletion-recovery flow.
+
 Local prerequisites are Node.js 22+, Docker with its daemon running, and the
 Swift toolchain used by the image. From the repository root:
 

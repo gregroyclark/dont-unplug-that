@@ -525,7 +525,18 @@ struct ContentView: View {
 
     func restoreAccount() async {
         guard !isSyncing, let baseURL = SyncConfiguration.apiBaseURL else { return }
-        await authentication.restore(using: AuthClient(baseURL: baseURL), ownerIDs: repository.syncOwnerIDs)
+        isSyncing = true
+        let client = AuthClient(baseURL: baseURL)
+        do {
+            if try await authentication.resumeDeletion(using: client, repository: repository) {
+                reloadLibrary()
+            } else {
+                await authentication.restore(using: client, ownerIDs: repository.syncOwnerIDs)
+            }
+        } catch {
+            syncMessage = error.localizedDescription
+        }
+        isSyncing = false
         if account != nil { await runSync() }
     }
 
@@ -552,6 +563,7 @@ struct ContentView: View {
         defer { reloadLibrary() }
         let client = SyncClient(baseURL: baseURL)
         do {
+            if try await authentication.resumeDeletion(using: AuthClient(baseURL: baseURL), repository: repository) { return }
             try await SyncCoordinator(
                 repository: repository,
                 client: client,

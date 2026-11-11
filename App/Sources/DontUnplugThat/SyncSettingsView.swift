@@ -163,10 +163,10 @@ struct SyncSettingsView: View {
     }
 
     private func deleteAccount() async throws {
-        guard let baseURL else { throw AuthClientError.syncUnavailable }
-        try await AuthClient(baseURL: baseURL).deleteAccount()
-        session.clear()
-        try repository.makeAllLocalOnly()
-        didChange()
+        guard let baseURL, let account = session.account else { throw AuthClientError.syncUnavailable }
+        let client = AuthClient(baseURL: baseURL)
+        try AccountDeletionCoordinator(repository: repository, client: client).begin(ownerID: account.id)
+        defer { didChange() }
+        try await session.resumeDeletion(using: client, repository: repository)
     }
 }
