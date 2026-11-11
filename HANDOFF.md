@@ -18,7 +18,7 @@ push, deploy, upload, or access another account's conversations or credentials.
   sync changes; `b79eab2` account deletion resumes from durable progress;
   `b3241e0` per-guide queue failures do not block independent uploads; `0090170`
   Android typed output uses capability checks and KSP schemas; `bba7c86` sync uses
-  bounded change pages and durable account cursors. Item 10, in this commit,
+  bounded change pages and durable account cursors. Item 10, `f6dab9b`,
   extracts `AppCoordinator`, injects services, serializes operations, retains
   cancellable tasks, and rejects stale results.
 - Relevant files: `App/Sources/DontUnplugThat/AppCoordinator.swift` owns operations;
@@ -36,7 +36,13 @@ push, deploy, upload, or access another account's conversations or credentials.
   database actions, generative imagery, native input control, or unapproved
   internet disclosure of personal information. Ligonier repositories remain
   completely excluded from this account.
-- Verification: 64 portable Swift tests passed, with syntax-only checks of selected
+- Follow-up regression review: `d643383` makes local guide deletions recoverable
+  with a durable removal marker, including stale/corrupt indexes; ambiguous
+  restored copies are preserved. `SyncCoordinator.swift` now refreshes unresolved
+  conflicts from incoming cloud revisions and tombstones before advancing the
+  incremental cursor. Local edits stay intact until the user chooses a resolution.
+  Both regressions were reproduced in container tests before their fixes.
+- Verification: 67 portable Swift tests passed, with syntax-only checks of selected
   UI files; 37 local D1/R2 Worker tests and TypeScript checking passed. Android
   helper API compilation, routing/JSON checks, and standalone KSP provider
   generation/compilation passed in an isolated JDK container. Container boundaries

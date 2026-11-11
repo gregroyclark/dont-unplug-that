@@ -423,3 +423,54 @@ func incrementalSyncRefetchesOriginalAfterClone() throws {
     #expect(try repository.syncCursor(ownerID: "owner") == 0)
     #expect(try repository.record(id: guide.id) == nil)
 }
+
+@Test("Incremental changes refresh unresolved conflicts before Use cloud, including remote deletion", arguments: [false, true])
+func incrementalSyncRefreshesConflicts(deleted: Bool) async throws {
+    let (repository, root) = try coordinatorRepository()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let local = coordinatorGuide(title: "Keep my unsynced edits")
+    let photo = coordinatorPhoto()
+    let previous = SyncedGuide(guide: coordinatorGuide(id: local.id, title: "Previous cloud version"),
+        revision: 2, serverModifiedAt: 2, photos: [photo.descriptor])
+    let latest = SyncedGuide(guide: coordinatorGuide(id: local.id, title: "Latest cloud version"),
+        revision: 3, serverModifiedAt: 3, photos: [photo.descriptor])
+    try repository.save(guide: local, photos: [photo],
+        state: .conflicted(LocalGuideConflict(kind: .revision, current: previous), ownerID: "owner"))
+    try repository.saveSyncCursor(2, ownerID: "owner")
+    let transport = MockHTTPTransport { request in
+        #expect(request.url?.path == "/v1/sync/snapshot")
+        let cursor = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?
+            .first(where: { $0.name == "after" })?.value
+        let page: GuideSyncSnapshot
+        if cursor == "2" {
+            page = GuideSyncSnapshot(guides: deleted ? [] : [latest],
+                tombstones: deleted ? [GuideTombstone(id: local.id, revision: 3, deletedAt: 3)] : [],
+                nextCursor: 3, hasMore: false)
+        } else {
+            #expect(cursor == "3")
+            page = GuideSyncSnapshot(guides: [], tombstones: [], nextCursor: 3, hasMore: false)
+        }
+        return HTTPResponse(data: try JSONEncoder().encode(page), statusCode: 200, headers: [:])
+    }
+    let coordinator = SyncCoordinator(repository: repository,
+        client: SyncClient(baseURL: URL(string: "https://api.example.com")!, transport: transport,
+                           sessionStore: MemorySessionStore("token")), accountID: "owner")
+    try await coordinator.sync()
+    let loaded = try repository.record(id: local.id)
+    let updated = try #require(loaded)
+    #expect(updated.guide == local)
+    #expect(updated.syncState.conflict?.kind == (deleted ? .deleted : .revision))
+    #expect(updated.syncState.conflict?.current == (deleted ? nil : latest))
+    #expect(try repository.syncCursor(ownerID: "owner") == 3)
+
+    // The page has been consumed; subsequent syncs return no changes. Resolution
+    // must use its updated conflict payload rather than hoping for a full snapshot.
+    try await coordinator.useCloud(id: local.id)
+    try await coordinator.sync()
+    if deleted {
+        #expect(try repository.record(id: local.id) == nil)
+    } else {
+        #expect(try repository.record(id: local.id)?.guide == latest.guide)
+        #expect(try repository.record(id: local.id)?.syncState == .synced(3, ownerID: "owner"))
+    }
+}

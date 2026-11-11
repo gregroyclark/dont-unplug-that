@@ -189,14 +189,13 @@ struct SyncCoordinator: Sendable {
             switch local.syncState.status {
             case .synced, .deletePending:
                 try repository.remove(id: local.id)
-            case .localOnly, .pendingUpload, .dirty:
+            case .localOnly, .pendingUpload, .dirty, .conflicted:
+                local.syncError = nil
                 local.syncState = .conflicted(
                     LocalGuideConflict(kind: .deleted, current: nil),
                     ownerID: accountID
                 )
                 try repository.update(local)
-            case .conflicted:
-                break
             }
         }
 
@@ -245,15 +244,16 @@ struct SyncCoordinator: Sendable {
                     )
                     try repository.update(conflicted)
                 }
-            case .localOnly:
+            case .localOnly, .conflicted:
                 var conflicted = local
+                // The cursor advances after this page. Keep the newest cloud
+                // alternative while preserving local edits until resolution.
+                conflicted.syncError = nil
                 conflicted.syncState = .conflicted(
                     LocalGuideConflict(kind: .revision, current: cloud),
                     ownerID: accountID
                 )
                 try repository.update(conflicted)
-            case .conflicted:
-                break
             }
         }
     }

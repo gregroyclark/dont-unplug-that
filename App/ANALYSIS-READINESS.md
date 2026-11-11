@@ -86,7 +86,7 @@ The portable checks run inside an isolated non-root Swift container:
 python3 App/scripts/test-analysis-contract.py
 ```
 
-All 64 shared, analysis, auth, persistence, sync, and coordinator tests passed,
+All 67 shared, analysis, auth, persistence, sync, and coordinator tests passed,
 and the selected SwiftUI files passed syntax parsing. Platform-only keychain,
 photo codecs, and digest implementations are replaced for these tests. SwiftUI
 was not type-checked or rendered and Foundation Models/ML Kit inference was not run.
