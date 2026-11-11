@@ -1,13 +1,13 @@
 # Photo analysis: platform requirements and acceptance plan
 
-Updated September 13, 2026. Neither platform is certified end to end by this
+Updated November 10, 2026. Neither platform is certified end to end by this
 review. An installable app is not evidence of working photo analysis.
 
 ## Current integration
 
 | Surface | Implementation and native bridge | Remaining proof |
 | --- | --- | --- |
-| iPhone inference | Native Swift `FoundationModels`: `SystemLanguageModel`, image `Attachment`s, `LanguageModelSession`, and `@Generable` output. Requires the iOS 27 SDK/Swift 6.4 build branch, iOS 27+, eligible Apple Intelligence hardware, enabled intelligence, and available vision/guided-generation capabilities. No API key. | Compile with the required SDK, then test real photos on a compatible physical iPhone. The installed local Swift toolchain is 6.3.3, which excludes this branch. |
+| iPhone inference | Native Swift `FoundationModels`: `SystemLanguageModel`, image `Attachment`s, `LanguageModelSession`, and `@Generable` output. Requires the iOS 27 SDK/Swift 6.4 build branch, iOS 27+, eligible Apple Intelligence hardware, enabled intelligence, and available vision/guided-generation capabilities. No API key. | Compile with the required SDK, then test real photos on a compatible physical iPhone. The September review used Swift 6.3.3, which excludes this branch; the required native build remains unverified. |
 | Android inference | Skip Fuse native Swift → generated JNI/Skip bridge → Kotlin ML Kit `Generation` → AICore/Gemini Nano. `genai-prompt:1.0.0-beta4` is already declared in `Skip/skip.yml`. The bridge exposes status, download, and inference; status errors now propagate to Swift. No cloud AI key. | Regenerate and compile the changed bridge; verify model status/download/inference on a supported physical phone. Android 9 installation support does not imply Prompt API eligibility. |
 | Camera/library | SkipKit `withMediaPicker` returns native photo URLs; Android resolves URIs with `ContentResolver`. | Camera permissions, cancellation, one/two/three photos, and URI lifetime on both platforms. |
 | Image geometry | Android inference uses `ImageDecoder` (API 28+) for orientation-aware, bounded software bitmaps. Canvas metadata uses bounds and EXIF rather than decoding a full camera image. Apple inference passes file URLs to Foundation Models, which handles image preprocessing. | Rotated/mirrored images, HEIC/JPEG, portrait/landscape, pin alignment before and after save. |
@@ -17,7 +17,7 @@ The Vapor endpoint remains a deterministic development fixture. It is not a
 production inference integration or fallback. The local/shared and Worker validators now accept 1–12 items consistently. The
 Worker change must be deployed before releasing this app change for optional sync
 of guides with fewer than five items. Older app clients may reject such guides;
-coordinate client updates. No database migration is needed. No deployment was run.
+coordinate client updates. That validation change requires no migration; the later sync/deletion improvements require migrations 0003 and 0004 as documented in README.md. No deployment was run.
 
 No new server inference, API key,
 model download service, or public photo upload was added.
@@ -74,27 +74,36 @@ system APIs requires evaluating another local vision runtime/model (including
 size, licensing, performance, and device support), or an explicitly approved
 change to the no-cloud-AI product constraint. Neither is a drop-in bridge fix.
 
-## Verification for this patch
+## Current verification and deferred work
 
-The five production response-contract tests can run without building a mobile app:
+Greg explicitly chose container-only work and deferred item 3's physical-device
+testing on November 10. Do not run host Xcode/Skip/Android tools, native builds,
+or device inference without new authorization. Playwright remains suspended.
+
+The portable checks run inside an isolated non-root Swift container:
 
 ```sh
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
-  python3 App/scripts/test-analysis-contract.py
+python3 App/scripts/test-analysis-contract.py
 ```
 
-They cover small valid guides, malformed/fenced JSON, input/output count limits,
-nonexistent photo references, nonfinite values, and out-of-bounds pins. Host tests
-do not execute Foundation Models, ML Kit, JNI, camera UI, or SwiftUI.
+All 64 shared, analysis, auth, persistence, sync, and coordinator tests passed,
+and the selected SwiftUI files passed syntax parsing. Platform-only keychain,
+photo codecs, and digest implementations are replaced for these tests. SwiftUI
+was not type-checked or rendered and Foundation Models/ML Kit inference was not run.
 
-Recorded checks for this patch: five analysis-contract tests, eight shared-model
-tests, and six Worker contract tests passed; Worker TypeScript checking and Swift
-syntax parsing passed. Worker contract tests ran in a Node-only Vitest configuration
-without D1/R2. Skip 1.9.5 generated the updated Kotlin sources and throwing Swift/JNI
-status bridge successfully using cached dependency metadata. Skip still warns that
-it cannot infer actors for the external ML Kit async calls. No Kotlin/native app
-compilation or physical-device inference was performed; source generation is not
-runtime verification.
+Worker TypeScript checking and all 37 Worker tests passed against isolated local
+D1/R2, including migrations, upload races, deletion recovery, and incremental sync.
+
+The Android Kotlin helper compiled against the pinned Prompt beta4 API; its routing
+and JSON round-trip checks passed using `App/scripts/test-structured-guide.sh` with
+reviewed dependencies in a non-root JDK container. A standalone Gradle/KSP build
+also generated and compiled both schema providers and their service registration.
+This does not validate the full Skip build, JNI linkage, release shrinking, native
+library packaging, or a phone's structured-output support.
+
+The September review generated the prior throwing status bridge with Skip 1.9.5.
+That historical result is not a build of the current changes. Full native builds
+and the physical-device acceptance gates above remain deferred.
 
 ## API references
 

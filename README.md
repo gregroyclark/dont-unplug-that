@@ -30,6 +30,14 @@ The analysis experience remains native Swift/Skip on both platforms. Vapor is
 kept as the fixture API behind a Cloudflare Container; it is not an auth or
 photo-storage service.
 
+`AppCoordinator` owns analysis, saves, account operations, and sync with injected
+services and one explicit operation state. Views retain presentation/navigation
+state. Cancellation holds the operation lock until the provider returns; late
+analysis results are checked against the current guide session before saving.
+Portable coordinator and persistence checks run with
+`python3 App/scripts/test-analysis-contract.py` inside an isolated Swift container.
+They do not validate SwiftUI, keychain/photo codecs, JNI, or device inference.
+
 Mobile builds use the canonical Worker host
 `https://dont-unplug-that-api.gregroyclark.workers.dev` from shared Swift code,
 so the same endpoint ships on iOS and Android. Local development can override

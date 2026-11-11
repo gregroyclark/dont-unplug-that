@@ -31,6 +31,8 @@ final class AccountSession {
 
     func restore(using client: AuthClient, ownerIDs: () throws -> Set<String>) async {
         guard state != .restoring, account == nil else { return }
+        let previousState = state
+        let previousMessage = message
         state = .restoring
         message = nil
         do {
@@ -39,6 +41,7 @@ final class AccountSession {
                 return
             }
             let restored = try await client.account()
+            try Task.checkCancellation()
             guard try ownerIDs().allSatisfy({ $0 == restored.id }) else {
                 _ = try await client.signOut()
                 clear()
@@ -46,14 +49,15 @@ final class AccountSession {
                 return
             }
             accept(restored)
-        } catch let error as AuthClientError {
-            if !handleAuthenticationFailure(error, using: client.sessionStore) {
-                state = .temporarilyUnavailable
-                message = error.localizedDescription
-            }
         } catch {
-            state = .temporarilyUnavailable
-            message = "Sync is temporarily unavailable. Retry here, or reopen the app when connected."
+            if Task.isCancelled || error is CancellationError {
+                state = previousState
+                message = previousMessage
+            } else if !handleAuthenticationFailure(error, using: client.sessionStore) {
+                state = .temporarilyUnavailable
+                message = error is AuthClientError ? error.localizedDescription :
+                    "Sync is temporarily unavailable. Retry here, or reopen the app when connected."
+            }
         }
     }
 

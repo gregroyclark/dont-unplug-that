@@ -60,6 +60,7 @@ struct AuthClient: Sendable {
         }
 
         let callback = try await authenticate(startURL)
+        try Task.checkCancellation()
         let callbackComponents = URLComponents(url: callback, resolvingAgainstBaseURL: false)
         let callbackState = callbackComponents?.queryItems?.first { $0.name == "state" }?.value
         let code = callbackComponents?.queryItems?.first { $0.name == "code" }?.value
@@ -84,9 +85,12 @@ struct AuthClient: Sendable {
               !token.isEmpty else {
             throw authError(response)
         }
+        try Task.checkCancellation()
         try sessionStore.save(token: token)
         do {
-            return try await account()
+            let signedIn = try await account()
+            try Task.checkCancellation()
+            return signedIn
         } catch {
             try? sessionStore.clear()
             throw error

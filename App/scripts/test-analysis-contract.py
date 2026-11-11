@@ -27,7 +27,7 @@ let package = Package(name: "AnalysisChecks", platforms: [.macOS(.v14)], targets
     (root / "Sources/DontUnplugThat").mkdir()
     for name in ["OnDeviceAnalyzer", "AuthClient", "HTTPTransport", "SyncConfiguration",
                  "GuideSession", "AccountSession", "LocalGuideRepository", "LocalGuideModels",
-                 "SyncClient", "SyncCoordinator", "AccountDeletionCoordinator"]:
+                 "SyncClient", "SyncCoordinator", "AccountDeletionCoordinator", "AppCoordinator"]:
         shutil.copy(project / f"App/Sources/DontUnplugThat/{name}.swift",
                     root / "Sources/DontUnplugThat")
     (root / "Sources/DontUnplugThat/PlatformTestDoubles.swift").write_text('''
@@ -96,7 +96,7 @@ enum PortableDigest {
                 root / "Tests/AnalysisTests")
     shutil.copy(project / "App/Tests/DontUnplugThatTests/AuthClientTests.swift",
                 root / "Tests/AnalysisTests")
-    for name in ["GuideSession", "AccountSession", "LocalGuideRepository", "SyncCoordinator", "AccountDeletionCoordinator"]:
+    for name in ["GuideSession", "AccountSession", "LocalGuideRepository", "SyncCoordinator", "AccountDeletionCoordinator", "AppCoordinator"]:
         shutil.copy(project / f"App/Tests/DontUnplugThatTests/{name}Tests.swift",
                     root / "Tests/AnalysisTests")
     shutil.copytree(project / "Shared/Tests/DontUnplugThatSharedTests",

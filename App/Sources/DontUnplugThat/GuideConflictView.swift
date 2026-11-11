@@ -1,11 +1,5 @@
 import SwiftUI
 
-enum ConflictResolution {
-    case useCloud
-    case overwriteCloud
-    case saveAsNew
-}
-
 struct GuideConflictView: View {
     let conflict: LocalGuideConflict
     let isDisabled: Bool

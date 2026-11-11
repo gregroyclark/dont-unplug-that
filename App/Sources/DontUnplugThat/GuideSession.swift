@@ -18,6 +18,7 @@ final class GuideSession {
     private(set) var selectedDisplayNumber = 0
     private(set) var saveState = GuideSaveState.notSaved
     private var generation = UUID()
+    var contentVersion: UUID { generation }
 
     var selectedComponent: GuideComponent? {
         guide?.components.first {
@@ -110,7 +111,9 @@ final class GuideSession {
             saveState = .saved
         } catch {
             guard generation == savingGeneration else { return }
-            saveState = .failed(error.localizedDescription)
+            saveState = .failed(error is CancellationError
+                ? "Saving was cancelled. Your analysis is still available. Retry saving."
+                : error.localizedDescription)
         }
     }
 }

@@ -9,16 +9,11 @@ struct SyncSettingsView: View {
     let browserAuthenticator = BrowserAuthenticator()
     #endif
 
-    let session: AccountSession
-    @Binding var isSyncing: Bool
-    let baseURL: URL?
-    let repository: LocalGuideRepository
-    let didChange: () -> Void
-    let syncNow: () async throws -> Void
-    let retryRestore: () async -> Void
+    let coordinator: AppCoordinator
+    var session: AccountSession { coordinator.authentication }
+    var baseURL: URL? { coordinator.baseURL }
+    var isWorking: Bool { coordinator.isBusy }
 
-    @State var isWorking = false
-    @State var message: String?
     @State var confirmsDeletion = false
 
     var body: some View {
@@ -32,24 +27,24 @@ struct SyncSettingsView: View {
                     Section("Account") {
                         LabeledContent("Signed in", value: account.email)
                         LabeledContent("Provider", value: account.provider.rawValue.capitalized)
-                        Button("Sync now") { run { try await syncNow() } }
-                            .disabled(isWorking || isSyncing)
-                        Button("Sign out") { run { try await signOut() } }
-                            .disabled(isWorking || isSyncing)
+                        Button("Sync now") { Task { await coordinator.runSync() } }
+                            .disabled(isWorking)
+                        Button("Sign out") { Task { await coordinator.signOut() } }
+                            .disabled(isWorking)
                     }
                     Section("Delete account") {
                         if confirmsDeletion {
                             Text("This permanently deletes synced guides and photos. Guides saved on this device stay here.")
                                 .foregroundStyle(AppTheme.warning)
                             Button("Permanently delete account", role: .destructive) {
-                                run { try await deleteAccount() }
+                                Task { await coordinator.deleteAccount() }
                             }
-                            .disabled(isWorking || isSyncing)
+                            .disabled(isWorking)
                         } else {
                             Button("Delete account", role: .destructive) {
                                 confirmsDeletion = true
                             }
-                            .disabled(isWorking || isSyncing)
+                            .disabled(isWorking)
                         }
                     }
                 } else if session.state == .restoring {
@@ -57,22 +52,22 @@ struct SyncSettingsView: View {
                 } else if session.state == .temporarilyUnavailable {
                     Section("Account temporarily unavailable") {
                         Text("Your account could not be restored. Retry to resume sync, or sign out on this device.")
-                        Button("Retry connection") { Task { await retryRestore() } }
-                            .disabled(isWorking || isSyncing)
-                        Button("Sign out on this device") { run { try await signOut() } }
-                            .disabled(isWorking || isSyncing)
+                        Button("Retry connection") { Task { await coordinator.restoreAccount() } }
+                            .disabled(isWorking)
+                        Button("Sign out on this device") { Task { await coordinator.signOut() } }
+                            .disabled(isWorking)
                     }
                 } else {
                     Section("Turn on Sync") {
                         Text("Use the same provider on your other devices. Provider linking is not available yet.")
-                        Button { run { try await signIn(.apple) } } label: {
+                        Button { Task { await coordinator.signIn(.apple, authenticate: authenticate) } } label: {
                             AppLabel("Continue with Apple", systemImage: "apple.logo")
                         }
-                        .disabled(isWorking || isSyncing || baseURL == nil)
-                        Button { run { try await signIn(.google) } } label: {
+                        .disabled(isWorking || baseURL == nil)
+                        Button { Task { await coordinator.signIn(.google, authenticate: authenticate) } } label: {
                             AppLabel("Continue with Google", systemImage: "person.crop.circle.badge.checkmark")
                         }
-                        .disabled(isWorking || isSyncing || baseURL == nil)
+                        .disabled(isWorking || baseURL == nil)
                         if baseURL == nil {
                             Text("Sync is not configured in this build.")
                                 .font(.caption)
@@ -84,7 +79,7 @@ struct SyncSettingsView: View {
                 if isWorking {
                     ProgressView()
                 }
-                if let message {
+                if let message = coordinator.syncMessage {
                     Text(message)
                         .foregroundStyle(AppTheme.warning)
                 }
@@ -105,45 +100,6 @@ struct SyncSettingsView: View {
         .font(.system(.body, design: .rounded))
     }
 
-    private func run(_ operation: @escaping () async throws -> Void) {
-        Task {
-            guard !isWorking, !isSyncing, session.state != .restoring else { return }
-            isWorking = true
-            isSyncing = true
-            message = nil
-            defer {
-                isWorking = false
-                isSyncing = false
-            }
-            do {
-                try await operation()
-            } catch {
-                session.handleAuthenticationFailure(error, using: SecureSessionStore())
-                message = error.localizedDescription
-            }
-        }
-    }
-
-    private func signIn(_ provider: AuthProvider) async throws {
-        guard let baseURL else { throw AuthClientError.syncUnavailable }
-        let client = AuthClient(baseURL: baseURL)
-        let signedIn = try await client.signIn(provider: provider) { url in
-            try await authenticate(url)
-        }
-        do {
-            guard try repository.syncOwnerIDs().allSatisfy({ $0 == signedIn.id }) else {
-                throw AuthClientError.accountMismatch
-            }
-        } catch {
-            try? await client.signOut()
-            session.clear()
-            throw error
-        }
-        session.accept(signedIn)
-        try await syncNow()
-        didChange()
-    }
-
     private func authenticate(_ url: URL) async throws -> URL {
         #if os(Android)
         return try await WebAuthenticationSession().authenticate(
@@ -156,17 +112,4 @@ struct SyncSettingsView: View {
         #endif
     }
 
-    private func signOut() async throws {
-        guard let baseURL else { throw AuthClientError.syncUnavailable }
-        try await session.signOut(using: AuthClient(baseURL: baseURL))
-        didChange()
-    }
-
-    private func deleteAccount() async throws {
-        guard let baseURL, let account = session.account else { throw AuthClientError.syncUnavailable }
-        let client = AuthClient(baseURL: baseURL)
-        try AccountDeletionCoordinator(repository: repository, client: client).begin(ownerID: account.id)
-        defer { didChange() }
-        try await session.resumeDeletion(using: client, repository: repository)
-    }
 }

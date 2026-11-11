@@ -5,26 +5,27 @@ import SwiftUI
 struct ContentView: View {
     @Environment(\.scenePhase) var scenePhase
 
-    @State var session = GuideSession()
-    @State var authentication = AccountSession()
+    @State var model = AppCoordinator(repository: .live())
     @State var isEditingPhotos = false
     @State var showsComponentDetails = false
     @State var pendingNavigation: GuideNavigation?
     @State var confirmsDiscard = false
-    @State var analysisAvailability = AnalysisAvailability.checking
-    @State var modelCheckError: String?
-    @State var isCheckingModel = false
-    @State var isWorking = false
-    @State var errorMessage: String?
-    @State var savedGuides: [LocalGuideRecord] = []
-    @State var unreadableGuideIDs: [UUID] = []
-    @State var libraryMessage: String?
     @State var showsLibrary = false
     @State var showsSyncSettings = false
-    @State var isSyncing = false
-    @State var syncMessage: String?
 
-    let repository = LocalGuideRepository.live()
+    var session: GuideSession { model.session }
+    var authentication: AccountSession { model.authentication }
+    var repository: LocalGuideRepository { model.repository }
+    var analysisAvailability: AnalysisAvailability { model.analysisAvailability }
+    var modelCheckError: String? { model.modelCheckError }
+    var errorMessage: String? { model.errorMessage }
+    var savedGuides: [LocalGuideRecord] { model.savedGuides }
+    var unreadableGuideIDs: [UUID] { model.unreadableGuideIDs }
+    var libraryMessage: String? { model.libraryMessage }
+    var syncMessage: String? { model.syncMessage }
+    var isCheckingModel: Bool { model.operation == .checkingModel }
+    var isWorking: Bool { model.operation == .analyzing || model.operation == .preparingModel }
+    var isSyncing: Bool { model.isSyncing }
 
     enum GuideNavigation {
         case newSetup
@@ -34,12 +35,12 @@ struct ContentView: View {
 
     var account: Account? { authentication.account }
     var isSaving: Bool { session.saveState == .saving }
-    var navigationDisabled: Bool { isWorking || isSaving }
+    var navigationDisabled: Bool { model.isBusy }
 
     var photoBinding: Binding<[URL]> {
         Binding(get: { session.photoURLs }, set: {
             session.replacePhotos($0)
-            errorMessage = nil
+            model.clearAnalysisError()
         })
     }
 
@@ -77,6 +78,8 @@ struct ContentView: View {
                         .frame(maxWidth: .infinity)
                     }
                     .onChange(of: session.guide?.id) { _, _ in
+                        showsComponentDetails = false
+                        isEditingPhotos = false
                         scroll.scrollTo("guide-top", anchor: .top)
                     }
                     .onChange(of: isEditingPhotos) { _, _ in
@@ -93,16 +96,12 @@ struct ContentView: View {
             #endif
         }
         .tint(AppTheme.accent)
-        .task {
-            await refreshAvailability()
-            reloadLibrary()
-            await restoreAccount()
-        }
+        .task { await model.start() }
+        .onDisappear { model.cancelTransientWork() }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
                 Task {
-                    await refreshAvailability()
-                    await restoreAccount()
+                    await model.start()
                 }
             }
         }
@@ -111,32 +110,24 @@ struct ContentView: View {
                 do { try await Task.sleep(nanoseconds: 5_000_000_000) }
                 catch { return }
                 guard !Task.isCancelled else { return }
-                if scenePhase == .active { await refreshAvailability() }
+                if scenePhase == .active { await model.refreshAvailability() }
             }
         }
         .sheet(isPresented: $showsLibrary) {
             GuideLibraryView(
                 records: savedGuides,
                 repository: repository,
-                isSyncing: isSyncing,
+                isSyncing: model.isBusy,
                 unreadableIDs: unreadableGuideIDs,
                 message: libraryMessage ?? syncMessage,
-                retry: reloadLibrary,
+                retry: model.reloadLibrary,
                 open: openGuide,
-                delete: deleteGuide,
-                resolve: resolveConflict
+                delete: { record in Task { await model.deleteGuide(record) } },
+                resolve: { record, choice in Task { await model.resolveConflict(record, choice: choice) } }
             )
         }
         .sheet(isPresented: $showsSyncSettings) {
-            SyncSettingsView(
-                session: authentication,
-                isSyncing: $isSyncing,
-                baseURL: SyncConfiguration.apiBaseURL,
-                repository: repository,
-                didChange: reloadLibrary,
-                syncNow: syncWhileLocked,
-                retryRestore: restoreAccount
-            )
+            SyncSettingsView(coordinator: model)
         }
         .sheet(isPresented: $showsComponentDetails) {
             NavigationStack {
@@ -257,14 +248,19 @@ struct ContentView: View {
     @ViewBuilder var saveStatus: some View {
         switch session.saveState {
         case .saving:
-            ProgressView("Saving guide on this device…")
+            VStack(alignment: .leading, spacing: AppTheme.compactSpacing) {
+                ProgressView("Saving guide on this device…")
+                Button(model.operation == .cancelling ? "Cancelling…" : "Cancel saving") { model.cancelOperation() }
+                    .disabled(model.operation == .cancelling)
+            }
         case .failed(let message):
             VStack(alignment: .leading, spacing: AppTheme.compactSpacing) {
                 Text("Your analysis is ready, but this guide has not been saved.")
                     .font(.headline)
                 Text(message).font(.footnote)
-                Button("Retry saving") { Task { await saveCurrentGuide() } }
+                Button("Retry saving") { Task { await model.saveCurrentGuide() } }
                     .frame(minHeight: 44.0)
+                    .disabled(model.isBusy)
             }
             .foregroundStyle(AppTheme.warning)
         case .saved:
@@ -365,8 +361,8 @@ struct ContentView: View {
                 Text(message).font(.footnote).foregroundStyle(AppTheme.warning)
             }
             if authentication.state == .temporarilyUnavailable {
-                Button("Retry connection") { Task { await restoreAccount() } }
-                    .disabled(isSyncing)
+                Button("Retry connection") { Task { await model.restoreAccount() } }
+                    .disabled(model.isBusy)
             }
         }
     }
@@ -390,9 +386,9 @@ struct ContentView: View {
                 }
 
                 Button(isCheckingModel ? "Checking model…" : "Check again") {
-                    Task { await refreshAvailability() }
+                    Task { await model.refreshAvailability() }
                 }
-                .disabled(isWorking || isCheckingModel)
+                .disabled(model.isBusy)
             }
 
             if let errorMessage {
@@ -403,7 +399,7 @@ struct ContentView: View {
             }
 
             if analysisAvailability == .downloadable || !session.photoURLs.isEmpty {
-                Button(action: performPrimaryAction) {
+                Button(action: { Task { await model.performPrimaryAction() } }) {
                     HStack {
                         if isWorking {
                             ProgressView()
@@ -415,7 +411,11 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, minHeight: 50.0)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(isWorking || isCheckingModel || !canPerformPrimaryAction)
+                .disabled(!model.canPerformPrimaryAction)
+            }
+            if isWorking || isSaving || model.operation == .cancelling {
+                Button(model.operation == .cancelling ? "Cancelling…" : "Cancel") { model.cancelOperation() }
+                    .disabled(model.operation == .cancelling)
             }
         }
         .padding(AppTheme.cardPadding)
@@ -445,136 +445,6 @@ struct ContentView: View {
         return analysisAvailability == .downloadable ? "Download on-device model" : "Analyze on this device"
     }
 
-    var canPerformPrimaryAction: Bool {
-        analysisAvailability == .downloadable
-            || (analysisAvailability == .available && !session.photoURLs.isEmpty)
-    }
-
-    func performPrimaryAction() {
-        guard !navigationDisabled, !isCheckingModel, canPerformPrimaryAction else { return }
-        isWorking = true
-        let inputPhotoURLs = session.photoURLs
-        Task {
-            errorMessage = nil
-
-            do {
-                if analysisAvailability == .downloadable {
-                    try await OnDeviceAnalyzer.prepareModel()
-                    await refreshAvailability()
-                    isWorking = false
-                    return
-                }
-
-                let analyzedGuide = try await OnDeviceAnalyzer.analyze(photoURLs: inputPhotoURLs)
-                guard session.photoURLs == inputPhotoURLs else {
-                    isWorking = false
-                    return
-                }
-                session.show(analyzedGuide, photoURLs: inputPhotoURLs, saved: false)
-                isEditingPhotos = false
-                isWorking = false
-                await saveCurrentGuide()
-            } catch {
-                isWorking = false
-                errorMessage = error.localizedDescription
-                await refreshAvailability()
-            }
-        }
-    }
-
-    func saveCurrentGuide() async {
-        await session.save { guide, urls in
-            _ = try await repository.saveAnalyzedGuide(guide, sourcePhotoURLs: urls)
-        }
-        reloadLibrary()
-        if session.saveState == .saved, account != nil { await runSync() }
-    }
-
-    func refreshAvailability() async {
-        guard !isCheckingModel else { return }
-        isCheckingModel = true
-        defer { isCheckingModel = false }
-        do {
-            analysisAvailability = try await OnDeviceAnalyzer.availability()
-            modelCheckError = nil
-        } catch {
-            analysisAvailability = .checkFailed
-            // Availability errors contain service diagnostics, never photo inference content.
-            modelCheckError = error.localizedDescription
-        }
-    }
-
-    func reloadLibrary() {
-        do {
-            let snapshot = try repository.librarySnapshot()
-            savedGuides = snapshot.records
-            unreadableGuideIDs = snapshot.unreadableIDs
-            libraryMessage = nil
-            if let id = session.guide?.id, !snapshot.unreadableIDs.contains(id) {
-                let record = snapshot.records.first { $0.id == id }
-                session.refreshSavedGuide(record, photoURLs: record.map { repository.photoURLs(for: $0) } ?? [])
-                if session.guide == nil {
-                    showsComponentDetails = false
-                    isEditingPhotos = false
-                }
-            }
-        } catch {
-            libraryMessage = "Saved guides could not be loaded. Your files have been kept. Try again."
-        }
-    }
-
-    func restoreAccount() async {
-        guard !isSyncing, let baseURL = SyncConfiguration.apiBaseURL else { return }
-        isSyncing = true
-        let client = AuthClient(baseURL: baseURL)
-        do {
-            if try await authentication.resumeDeletion(using: client, repository: repository) {
-                reloadLibrary()
-            } else {
-                await authentication.restore(using: client, ownerIDs: repository.syncOwnerIDs)
-            }
-        } catch {
-            syncMessage = error.localizedDescription
-        }
-        isSyncing = false
-        if account != nil { await runSync() }
-    }
-
-    func runSync() async {
-        guard let account, let baseURL = SyncConfiguration.apiBaseURL, !isSyncing else { return }
-        isSyncing = true
-        syncMessage = nil
-        defer { isSyncing = false }
-        do {
-            try await syncWhileLocked(account: account, baseURL: baseURL)
-        } catch {
-            syncMessage = error.localizedDescription
-        }
-    }
-
-    func syncWhileLocked() async throws {
-        guard let account, let baseURL = SyncConfiguration.apiBaseURL else {
-            throw AuthClientError.syncUnavailable
-        }
-        try await syncWhileLocked(account: account, baseURL: baseURL)
-    }
-
-    private func syncWhileLocked(account: Account, baseURL: URL) async throws {
-        defer { reloadLibrary() }
-        let client = SyncClient(baseURL: baseURL)
-        do {
-            if try await authentication.resumeDeletion(using: AuthClient(baseURL: baseURL), repository: repository) { return }
-            try await SyncCoordinator(
-                repository: repository,
-                client: client,
-                accountID: account.id
-            ).sync()
-        } catch {
-            authentication.handleAuthenticationFailure(error, using: client.sessionStore)
-            throw error
-        }
-    }
-
     func openGuide(_ record: LocalGuideRecord) {
         requestNavigation(.open(record))
     }
@@ -591,7 +461,7 @@ struct ContentView: View {
 
     func navigate(_ action: GuideNavigation) {
         showsComponentDetails = false
-        errorMessage = nil
+        model.clearAnalysisError()
         switch action {
         case .newSetup:
             session.reset()
@@ -609,50 +479,4 @@ struct ContentView: View {
         }
     }
 
-    func deleteGuide(_ record: LocalGuideRecord) {
-        Task {
-            guard !isSyncing else { return }
-            isSyncing = true
-            syncMessage = nil
-            defer { isSyncing = false }
-            do {
-                try repository.requestDelete(id: record.id, confirmedLocalOnly: record.syncState.status == .localOnly)
-                if session.guide?.id == record.id { session.reset() }
-                reloadLibrary()
-                if let baseURL = SyncConfiguration.apiBaseURL, let account {
-                    try await syncWhileLocked(account: account, baseURL: baseURL)
-                }
-            } catch {
-                syncMessage = error.localizedDescription
-            }
-        }
-    }
-
-    func resolveConflict(_ record: LocalGuideRecord, choice: ConflictResolution) {
-        Task {
-            guard let baseURL = SyncConfiguration.apiBaseURL, let account else { return }
-            guard !isSyncing else { return }
-            isSyncing = true
-            defer { isSyncing = false }
-            let coordinator = SyncCoordinator(
-                repository: repository,
-                client: SyncClient(baseURL: baseURL),
-                accountID: account.id
-            )
-            do {
-                switch choice {
-                case .useCloud:
-                    try await coordinator.useCloud(id: record.id)
-                case .overwriteCloud:
-                    try await coordinator.overwriteCloud(id: record.id)
-                case .saveAsNew:
-                    _ = try coordinator.saveAsNew(id: record.id)
-                }
-                try await syncWhileLocked(account: account, baseURL: baseURL)
-            } catch {
-                authentication.handleAuthenticationFailure(error, using: coordinator.client.sessionStore)
-                syncMessage = error.localizedDescription
-            }
-        }
-    }
 }

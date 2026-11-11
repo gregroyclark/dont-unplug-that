@@ -1,54 +1,65 @@
 # Don't Unplug That — session handoff
 
-Updated 13 September 2026. These notes are local project context, not permission
-to build, push, deploy, or access another account's conversations or credentials.
+Updated 10 November 2026. These notes preserve context, not permission to build,
+push, deploy, upload, or access another account's conversations or credentials.
 
-- Objective and completion condition: let fresh Codex sessions, including sessions
-  signed in to another ChatGPT account on this Mac, use the same checkout and
-  project context without depending on this conversation's memory.
-- Project path and current branch: `/Users/gregclark/Code/personal/dont-unplug-that`;
-  `master`, tracking `origin/master`. Inspected HEAD:
-  `f85b14d59f905f9b79d39cc54c09c1b2a735b3c1`. Recheck Git state before editing.
-- Current state and relevant files: the checkout was clean before adding this
-  handoff and `AGENTS.md`. `README.md` maps the native app, Astro website, shared
-  Swift models, Vapor fixture server, and Cloudflare Worker. `.github/DEPLOYMENT.md`
-  records store identifiers, configuration, and delivery prerequisites. No remote
-  fetch or build was performed during this continuity setup.
-- Decisions and constraints: native Swift/Skip analysis on iOS/Android; local-first
-  guide history; optional Better Auth accounts with D1 metadata and private R2
-  photo derivatives. Keep Vapor and its Container; no cloud-AI fallback or public
-  photo sharing. Greg's current agreement prohibits GitHub pushes and destructive
-  database operations. Do not create arbitrary codex branches. Native builds and
-  external releases require explicit authorization. Earlier conversation release
-  approvals do not waive the current agreement.
-- Verification performed and results: located the moved checkout, confirmed
-  `master`/HEAD and a clean starting tree, and restored the missing old-path
-  compatibility symlink. Updated the app-server project's roots to the canonical
-  checkout through `project/update`; a cached sidebar may still show the old path,
-  which now resolves to the same Git repository. The saved Codex project is
-  `speedrun-vibes` (legacy ID
-  `34e0321a-4d83-4b26-aadb-16e05c17a29c`, app-server ID
-  `01a072d0-7835-71d0-8a4f-8ea6c2341c1d`). Account-specific history and authentication
-  have not been copied or modified. The prior project registration is recorded at
-  `/Users/gregclark/.codex/project-handoffs/dont-unplug-that-20260913/project-before.json`.
-  Verified project listing recognizes the repository through the compatibility
-  path, and `git diff --check` passes. Another account's sidebar was not tested.
-- Outstanding work or blocker: Android/Google Play readiness was the last
-  substantive task in this conversation. The APK inspected on 8 August contained
-  the full app/Swift runtime only for x86_64, not ARM64. Later commits include
-  Android support work, so do not assume that old artifact describes today's
-  source. Current native and Play workflows still select `macos-15-intel`; inspect
-  the current artifact's complete native-library contents before declaring the
-  issue resolved. Google Play's package remains provisional in deployment docs;
-  confirm the listing and account-verification status. Gemini Nano eligibility is
-  separate from successful app launch. No current device/build/release result was
-  established in this continuity-only task.
-- Existing authorization and actions still requiring approval: this request
-  authorizes local Codex project availability and handoff setup, not app changes,
-  native builds, commits, GitHub pushes, workflow dispatches, or store uploads.
-- Next concrete action: start a fresh session in this checkout and ask it to read
-  `AGENTS.md` and `HANDOFF.md`, then specify the next task. For Play readiness,
-  begin with a read-only inspection of the latest APK/AAB and current workflows;
-  request build authorization only when a native build is needed. If another
-  account does not show the project, add this canonical folder as a local project
-  using the app's project controls. Both registrations must use this same checkout.
+- Objective and completion condition: implement the ten reviewed improvements
+  sequentially, committing each completed fix locally as Greg before starting the
+  next. Items 1, 2, and 4–10 are implemented; item 3's real-device acceptance
+  testing is explicitly deferred by Greg's answer, “Keep container-only; defer
+  item 3’s device testing.”
+- Project path and branch: `/Users/gregclark/Code/personal/dont-unplug-that`,
+  `master`, tracking `origin/master`. Preserve the old
+  `/Users/gregclark/Documents/ChatGPT/speedrun-vibes` compatibility symlink.
+  Confirm the working tree and HEAD before editing. No branch was created or pushed.
+- Completed fixes and commits: `44983b9` delayed uploads preserve active photos;
+  `0558313` interrupted local saves/indexes recover; `19b3cd0` expired sessions
+  recover during authenticated operations; `c9ca951` the open saved guide follows
+  sync changes; `b79eab2` account deletion resumes from durable progress;
+  `b3241e0` per-guide queue failures do not block independent uploads; `0090170`
+  Android typed output uses capability checks and KSP schemas; `bba7c86` sync uses
+  bounded change pages and durable account cursors. Item 10, in this commit,
+  extracts `AppCoordinator`, injects services, serializes operations, retains
+  cancellable tasks, and rejects stale results.
+- Relevant files: `App/Sources/DontUnplugThat/AppCoordinator.swift` owns operations;
+  `GuideSession.swift` and `AccountSession.swift` own their domain state;
+  `LocalGuideRepository.swift` owns recoverable storage;
+  `SyncCoordinator.swift` applies and persists incremental pages;
+  `Skip/StructuredGuide.kt` owns the Android schema boundary.
+  `README.md` records migration order; `App/ANALYSIS-READINESS.md` records the
+  platform integration and remaining acceptance gates.
+- Decisions and constraints: retain native Swift/Skip, local-first guide history,
+  optional Better Auth/D1/private R2 sync, and the Vapor fixture API/Container.
+  No cloud-AI fallback or public photo sharing. Use non-root project containers
+  for dependencies, tests, and builds; no host native-tool exception was granted.
+  Playwright remains suspended. No GitHub pushes, arbitrary branches, destructive
+  database actions, generative imagery, native input control, or unapproved
+  internet disclosure of personal information. Ligonier repositories remain
+  completely excluded from this account.
+- Verification: 64 portable Swift tests passed, with syntax-only checks of selected
+  UI files; 37 local D1/R2 Worker tests and TypeScript checking passed. Android
+  helper API compilation, routing/JSON checks, and standalone KSP provider
+  generation/compilation passed in an isolated JDK container. Container boundaries
+  were inspected: non-root, read-only root, scoped copied source, no host home,
+  credentials, Docker socket, or project bind mounts; test runs had no network.
+  Platform-only services in portable Swift tests are doubles. These results do
+  not establish native UI/Skip/JNI, keychain/codecs, or physical-device behavior.
+- Release prerequisites: apply additive migration `0003_account_deletion_receipts.sql`
+  before the deletion-recovery Worker, and `0004_sync_changes.sql` before the
+  incremental-sync Worker. Deploy the Worker before distributing the corresponding
+  app. No migration touched a real database and no deployment/upload occurred.
+  Device testing, full native builds, Android ARM64 packaging, release shrinking,
+  and store readiness remain unverified. The historical August APK lacked a full
+  ARM64 runtime; that artifact does not establish the state of current source.
+- Existing authorization: this chat authorized local implementation and separate
+  local commits using the configured Greg identity, without attribution footers.
+  It did not authorize pushes, deployments, store uploads, native builds, or
+  host tooling. Earlier release permissions do not waive the current agreement.
+- Next action: review these local commits. Resume item 3 only after Greg changes
+  the container-only decision and identifies compatible test devices. Consult
+  `.github/DEPLOYMENT.md` for any separately authorized delivery work.
+
+The original continuity setup kept both Codex registrations on the same checkout.
+Its registration backup remains at
+`/Users/gregclark/.codex/project-handoffs/dont-unplug-that-20260913/project-before.json`.
+No account-specific history or authentication was copied during this work.

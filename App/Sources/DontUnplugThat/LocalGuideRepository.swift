@@ -119,6 +119,7 @@ struct LocalGuideRepository: Sendable {
 
     func saveAnalyzedGuide(_ guide: Guide, sourcePhotoURLs: [URL]) async throws -> LocalGuideRecord {
         let photos = try await GuidePhotoDerivative.make(from: sourcePhotoURLs)
+        try Task.checkCancellation()
         return try save(guide: guide, photos: photos, state: .localOnly)
     }
 
