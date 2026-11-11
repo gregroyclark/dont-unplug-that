@@ -95,3 +95,56 @@ func editingAndNewSetupClearStaleResults() {
     #expect(session.photoURLs.isEmpty)
     #expect(session.selectedDisplayNumber == 0)
 }
+
+private func readerRecord(_ guide: Guide, state: LocalGuideSyncState = .synced(2, ownerID: "owner")) -> LocalGuideRecord {
+    LocalGuideRecord(guide: guide, photos: [], syncState: state, createdAt: 1, updatedAt: 2)
+}
+
+@MainActor @Test("A saved reader follows remote changes and preserves selection by component ID")
+func readerFollowsUpdatedGuide() {
+    let session = GuideSession()
+    var guide = sessionGuide()
+    session.show(guide, photoURLs: sessionPhotos, saved: true)
+    session.selectComponent(2)
+    guide.title = "Updated elsewhere"
+    guide.components[1].name = "Updated cable"
+    guide.components[1].displayNumber = 3
+    guide.components[1].photoIndex = 2
+    session.refreshSavedGuide(readerRecord(guide), photoURLs: sessionPhotos)
+    #expect(session.guide?.title == "Updated elsewhere")
+    #expect(session.selectedComponent?.name == "Updated cable")
+    #expect(session.activePhotoIndex == 2)
+    #expect(session.selectedDisplayNumber == 3)
+    guide.components.removeLast()
+    session.refreshSavedGuide(readerRecord(guide), photoURLs: [sessionPhotos[0], sessionPhotos[1]])
+    #expect(session.activePhotoIndex == 1)
+    #expect(session.selectedComponent?.name == "Router")
+}
+
+@MainActor @Test("A remotely deleted or deletion-pending guide closes its saved reader", arguments: [false, true])
+func readerClosesDeletedGuide(pending: Bool) {
+    let session = GuideSession()
+    let guide = sessionGuide()
+    session.show(guide, photoURLs: sessionPhotos, saved: true)
+    session.refreshSavedGuide(pending ? readerRecord(guide, state: .deletePending(2, ownerID: "owner")) : nil,
+                              photoURLs: pending ? sessionPhotos : [])
+    #expect(session.guide == nil)
+    #expect(session.photoURLs.isEmpty)
+    #expect(session.selectedComponent == nil)
+}
+
+@MainActor @Test("Library changes cannot discard an unsaved or failed analysis")
+func readerRefreshPreservesUnsavedAnalysis() async {
+    let session = GuideSession()
+    let guide = sessionGuide()
+    session.show(guide, photoURLs: sessionPhotos, saved: false)
+    session.refreshSavedGuide(nil, photoURLs: [])
+    #expect(session.guide == guide)
+    await session.save { _, _ in throw CocoaError(.fileWriteOutOfSpace) }
+    var cloud = guide
+    cloud.title = "Cloud copy"
+    session.refreshSavedGuide(readerRecord(cloud), photoURLs: [])
+    #expect(session.guide == guide)
+    #expect(session.photoURLs == sessionPhotos)
+    #expect(session.hasUnsavedGuide)
+}

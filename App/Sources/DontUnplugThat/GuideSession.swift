@@ -75,6 +75,30 @@ final class GuideSession {
         saveState = .notSaved
     }
 
+    /// Only a saved reader follows repository changes. An unfinished analysis
+    /// remains owned by this session until the user saves or discards it.
+    func refreshSavedGuide(_ record: LocalGuideRecord?, photoURLs: [URL]) {
+        guard saveState == .saved, let current = guide else { return }
+        guard let record else {
+            reset()
+            return
+        }
+        guard record.id == current.id else { return }
+        guard record.syncState.status != .deletePending else {
+            reset()
+            return
+        }
+        let selectedID = selectedComponent?.id
+        guide = record.guide
+        self.photoURLs = photoURLs
+        selectedDisplayNumber = 0
+        if let selected = record.guide.components.first(where: { $0.id == selectedID }) {
+            selectComponent(selected.displayNumber)
+        } else {
+            selectPhoto(min(activePhotoIndex, max(0, photoURLs.count - 1)))
+        }
+    }
+
     func save(using persist: (Guide, [URL]) async throws -> Void) async {
         guard let guide, saveState != .saving, saveState != .saved else { return }
         let savingGeneration = generation

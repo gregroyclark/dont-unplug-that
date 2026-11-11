@@ -510,6 +510,14 @@ struct ContentView: View {
             savedGuides = snapshot.records
             unreadableGuideIDs = snapshot.unreadableIDs
             libraryMessage = nil
+            if let id = session.guide?.id, !snapshot.unreadableIDs.contains(id) {
+                let record = snapshot.records.first { $0.id == id }
+                session.refreshSavedGuide(record, photoURLs: record.map { repository.photoURLs(for: $0) } ?? [])
+                if session.guide == nil {
+                    showsComponentDetails = false
+                    isEditingPhotos = false
+                }
+            }
         } catch {
             libraryMessage = "Saved guides could not be loaded. Your files have been kept. Try again."
         }
