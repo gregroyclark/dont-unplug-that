@@ -239,6 +239,27 @@ struct LocalGuideRepository: Sendable {
         return owners
     }
 
+    func syncCursor(ownerID: String) throws -> Int64 {
+        Self.accessLock.lock()
+        defer { Self.accessLock.unlock() }
+        return try syncCursors()[ownerID] ?? 0
+    }
+
+    func saveSyncCursor(_ cursor: Int64, ownerID: String) throws {
+        Self.accessLock.lock()
+        defer { Self.accessLock.unlock() }
+        try ensureRoot()
+        var cursors = try syncCursors()
+        cursors[ownerID] = cursor
+        try JSONEncoder().encode(cursors).write(to: rootURL.appendingPathComponent("sync-cursors.json"), options: .atomic)
+    }
+
+    private func syncCursors() throws -> [String: Int64] {
+        let url = rootURL.appendingPathComponent("sync-cursors.json")
+        guard fileManager.fileExists(atPath: url.path) else { return [:] }
+        return try JSONDecoder().decode([String: Int64].self, from: Data(contentsOf: url))
+    }
+
     func pendingAccountDeletion() throws -> AccountDeletionProgress? {
         Self.accessLock.lock()
         defer { Self.accessLock.unlock() }

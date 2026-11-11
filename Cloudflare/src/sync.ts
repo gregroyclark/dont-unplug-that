@@ -21,27 +21,59 @@ type GuidePhotoDeletionRow = {
   photo_count: number;
 };
 
+type TombstoneRow = { id: string; revision: number; deleted_at_ms: number };
+type IndexedPhotoRow = PhotoRow & { guide_id: string };
+
 export async function snapshot(request: Request, env: AuthEnv): Promise<Response> {
   const owner = await requireSession(request, env);
-  const guides = await env.DB.prepare(
-    "SELECT id, revision, guide_json, photo_count, updated_at_ms FROM sync_guides WHERE owner_id = ? AND state = 'active' ORDER BY updated_at_ms DESC"
-  )
-    .bind(owner.id)
-    .all<GuideRow>();
-  const snapshots = await Promise.all(guides.results.map(async (guide) => activeSnapshot(env.DB, owner.id, guide)));
-  const tombstones = await env.DB.prepare(
-    "SELECT id, revision, deleted_at_ms FROM sync_tombstones WHERE owner_id = ? ORDER BY deleted_at_ms DESC"
-  )
-    .bind(owner.id)
-    .all<{ id: string; revision: number; deleted_at_ms: number }>();
+  const query = new URL(request.url).searchParams;
+  const paged = query.has("after") || query.has("limit");
+  let nextCursor = 0;
+  let hasMore = false;
+  let ids: string[] | undefined;
+  if (paged) {
+    const after = integerParameter(query.get("after") ?? "0", 0, Number.MAX_SAFE_INTEGER);
+    const limit = integerParameter(query.get("limit") ?? "50", 1, 50);
+    const changes = await env.DB.prepare(
+      "SELECT sequence, guide_id FROM sync_changes WHERE owner_id = ? AND sequence > ? ORDER BY sequence LIMIT ?"
+    ).bind(owner.id, after, limit + 1).all<{ sequence: number; guide_id: string }>();
+    const page = changes.results.slice(0, limit);
+    nextCursor = page.at(-1)?.sequence ?? after;
+    hasMore = changes.results.length > limit;
+    ids = page.map((change) => change.guide_id);
+    if (ids.length === 0) return Response.json({ guides: [], tombstones: [], nextCursor, hasMore });
+  }
+  // A transaction keeps guide rows, manifests, and deletions consistent. Both
+  // paged clients and older full-snapshot clients avoid per-guide D1 queries.
+  const guideFilter = ids ? ` AND id IN (${ids.map(() => "?").join(",")})` : "";
+  const photoFilter = ids ? ` AND guide_id IN (${ids.map(() => "?").join(",")})` : "";
+  const bindings = [owner.id, ...(ids ?? [])];
+  const [guides, photos, tombstones] = await env.DB.batch<GuideRow | IndexedPhotoRow | TombstoneRow>([
+    env.DB.prepare(`SELECT id, revision, guide_json, photo_count, updated_at_ms FROM sync_guides WHERE owner_id = ? AND state = 'active'${guideFilter} ORDER BY updated_at_ms DESC`).bind(...bindings),
+    env.DB.prepare(`SELECT guide_id, photo_index AS "index", sha256, byte_count AS byteCount, pixel_width AS pixelWidth, pixel_height AS pixelHeight, r2_key FROM sync_guide_photos WHERE owner_id = ?${photoFilter} ORDER BY photo_index`).bind(...bindings),
+    env.DB.prepare(`SELECT id, revision, deleted_at_ms FROM sync_tombstones WHERE owner_id = ?${guideFilter} ORDER BY deleted_at_ms DESC`).bind(...bindings)
+  ]);
+  const manifests = new Map<string, PhotoRow[]>();
+  for (const photo of photos.results as IndexedPhotoRow[]) {
+    const manifest = manifests.get(photo.guide_id) ?? [];
+    manifest.push(photo);
+    manifests.set(photo.guide_id, manifest);
+  }
   return Response.json({
-    guides: snapshots,
-    tombstones: tombstones.results.map((tombstone) => ({
-      deletedAt: tombstone.deleted_at_ms,
-      id: tombstone.id,
-      revision: tombstone.revision
-    }))
+    guides: (guides.results as GuideRow[]).map((guide) => guideSnapshot(guide, manifests.get(guide.id) ?? [])),
+    tombstones: (tombstones.results as TombstoneRow[]).map((tombstone) => ({
+      deletedAt: tombstone.deleted_at_ms, id: tombstone.id, revision: tombstone.revision
+    })),
+    ...(paged ? { nextCursor, hasMore } : {})
   });
+}
+
+function integerParameter(value: string, minimum: number, maximum: number): number {
+  const number = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(number) || number < minimum || number > maximum) {
+    throw new HttpError(400, "invalid_cursor", "Sync cursor or page size is invalid");
+  }
+  return number;
 }
 
 export async function createPending(request: Request, env: AuthEnv, guideID: string): Promise<Response> {
@@ -186,7 +218,7 @@ export async function activatePending(request: Request, env: AuthEnv, guideID: s
   )
     .bind(Date.now(), owner.id, guideID)
     .run();
-  if (activated.meta.changes !== 1) throw new HttpError(409, "revision_conflict", "The guide changed before activation");
+  if (activated.meta.changes < 1) throw new HttpError(409, "revision_conflict", "The guide changed before activation");
   return Response.json(await activeSnapshot(env.DB, owner.id, { ...guide, revision: 1, state: "active", updated_at_ms: Date.now() }), {
     headers: { etag: '"1"' }
   });
@@ -207,7 +239,7 @@ export async function updateGuide(request: Request, env: AuthEnv, guideID: strin
   )
     .bind(guideJSON, Date.now(), owner.id, guideID, revision)
     .run();
-  if (result.meta.changes !== 1) {
+  if (result.meta.changes < 1) {
     const latest = await activeGuide(env.DB, owner.id, guideID);
     throw new HttpError(
       409,
@@ -324,7 +356,10 @@ async function photosForGuide(db: D1Database, ownerID: string, guideID: string):
 }
 
 async function activeSnapshot(db: D1Database, ownerID: string, guide: GuideRow): Promise<Json> {
-  const photos = await photosForGuide(db, ownerID, guide.id);
+  return guideSnapshot(guide, await photosForGuide(db, ownerID, guide.id));
+}
+
+function guideSnapshot(guide: GuideRow, photos: PhotoRow[]): Json {
   return {
     guide: JSON.parse(guide.guide_json) as Json,
     photos: photos.map((photo) => ({

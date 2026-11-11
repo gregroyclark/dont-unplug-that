@@ -6,6 +6,7 @@ public let maximumGuidePhotoDimension = 2048
 
 public enum GuideSyncValidationError: Error, Equatable, Sendable {
     case invalidRevision
+    case invalidCursor
     case invalidGuide
     case invalidPhotoCount
     case invalidPhotoIndex
@@ -118,12 +119,21 @@ public struct GuideSyncSnapshot: Codable, Equatable, Sendable {
     public var guides: [SyncedGuide]
     public var tombstones: [GuideTombstone]
 
-    public init(guides: [SyncedGuide], tombstones: [GuideTombstone]) {
+    public var nextCursor: Int64?
+    public var hasMore: Bool?
+
+    public init(guides: [SyncedGuide], tombstones: [GuideTombstone], nextCursor: Int64? = nil, hasMore: Bool? = nil) {
         self.guides = guides
         self.tombstones = tombstones
+        self.nextCursor = nextCursor
+        self.hasMore = hasMore
     }
 
     public func validate() throws {
+        guard (nextCursor == nil && hasMore == nil) ||
+                (nextCursor != nil && nextCursor! >= 0 && hasMore != nil && guides.count + tombstones.count <= 50) else {
+            throw GuideSyncValidationError.invalidCursor
+        }
         try guides.forEach { try $0.validate() }
         try tombstones.forEach { try $0.validate() }
     }

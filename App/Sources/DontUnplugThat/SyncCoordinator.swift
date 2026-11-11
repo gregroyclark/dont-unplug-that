@@ -24,9 +24,9 @@ struct SyncCoordinator: Sendable {
             throw AuthClientError.accountMismatch
         }
         try enqueueLocalGuides()
-        try await reconcile(client.snapshot())
+        try await pullChanges()
         let failures = try await pushQueue()
-        try await reconcile(client.snapshot())
+        try await pullChanges()
         if !failures.isEmpty { throw SyncQueueError(failures: failures) }
     }
 
@@ -68,6 +68,8 @@ struct SyncCoordinator: Sendable {
     func saveAsNew(id: UUID) throws -> LocalGuideRecord? {
         guard let record = try repository.record(id: id) else { return nil }
         let clone = try repository.cloneAsLocalOnly(record)
+        // Re-fetch the original cloud guide after preserving this local copy.
+        try repository.saveSyncCursor(0, ownerID: accountID)
         try repository.remove(id: id)
         return clone
     }
@@ -158,6 +160,26 @@ struct SyncCoordinator: Sendable {
             try repository.remove(id: record.id)
         case .localOnly, .synced, .conflicted:
             return
+        }
+    }
+
+    private func pullChanges() async throws {
+        var cursor = try repository.syncCursor(ownerID: accountID)
+        while true {
+            try Task.checkCancellation()
+            let page = try await client.snapshot(after: cursor)
+            if let next = page.nextCursor {
+                guard next >= cursor, page.hasMore != true || next > cursor else {
+                    throw APIClientError.invalidResponse
+                }
+            }
+            try await reconcile(page)
+            try Task.checkCancellation()
+            // A failed download or local write replays the page on the next sync.
+            guard let next = page.nextCursor else { return } // Older Worker compatibility.
+            try repository.saveSyncCursor(next, ownerID: accountID)
+            cursor = next
+            if page.hasMore != true { return }
         }
     }
 

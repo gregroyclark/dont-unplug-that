@@ -338,3 +338,88 @@ func queueStopsForGlobalFailure(status: Int) async throws {
     #expect(await attempts.count == 1)
     #expect(try repository.all().allSatisfy { $0.syncError == nil })
 }
+
+private actor PageRequests {
+    var cursors: [Int64] = []
+    var failDownload = true
+    func record(_ cursor: Int64) { cursors.append(cursor) }
+    func repair() { failDownload = false }
+}
+
+@Test("Incremental sync commits each page only after its photos are safely stored")
+func incrementalSyncReplaysFailedPage() async throws {
+    let (repository, root) = try coordinatorRepository()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let first = coordinatorGuide(title: "First")
+    let second = coordinatorGuide(title: "Second")
+    let photo = coordinatorPhoto()
+    var manifest = photo.descriptor
+    manifest.downloadPath = "/v1/sync/guides/photo/photos/0"
+    let descriptor = manifest
+    let requests = PageRequests()
+    try repository.save(guide: first, photos: [photo], state: .synced(1, ownerID: "owner"))
+    try repository.saveSyncCursor(99, ownerID: "other-owner")
+    let transport = MockHTTPTransport { request in
+        if request.url?.path.contains("/photos/") == true {
+            if await requests.failDownload { throw URLError(.notConnectedToInternet) }
+            return HTTPResponse(data: photo.data, statusCode: 200, headers: [:])
+        }
+        let components = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)
+        let cursor = Int64(components?.queryItems?.first(where: { $0.name == "after" })?.value ?? "") ?? -1
+        await requests.record(cursor)
+        let page: GuideSyncSnapshot
+        switch cursor {
+        case 0:
+            page = GuideSyncSnapshot(guides: [], tombstones: [GuideTombstone(id: first.id, revision: 2, deletedAt: 1)], nextCursor: 10, hasMore: true)
+        case 10:
+            page = GuideSyncSnapshot(guides: [SyncedGuide(guide: second, revision: 1, serverModifiedAt: 1, photos: [descriptor])], tombstones: [], nextCursor: 20, hasMore: false)
+        default:
+            #expect(cursor == 20)
+            page = GuideSyncSnapshot(guides: [], tombstones: [], nextCursor: 20, hasMore: false)
+        }
+        return HTTPResponse(data: try JSONEncoder().encode(page), statusCode: 200, headers: [:])
+    }
+    let coordinator = SyncCoordinator(repository: repository,
+        client: SyncClient(baseURL: URL(string: "https://api.example.com")!, transport: transport, sessionStore: MemorySessionStore("token")), accountID: "owner")
+    await #expect(throws: URLError.self) { try await coordinator.sync() }
+    #expect(try repository.record(id: first.id) == nil)
+    #expect(try LocalGuideRepository(rootURL: root).syncCursor(ownerID: "owner") == 10)
+    #expect(try repository.syncCursor(ownerID: "other-owner") == 99)
+    await requests.repair()
+    try await coordinator.sync()
+    #expect(try repository.record(id: second.id)?.syncState == .synced(1, ownerID: "owner"))
+    #expect(try repository.syncCursor(ownerID: "owner") == 20)
+    #expect(await requests.cursors == [0, 10, 10, 20])
+}
+
+@Test("Invalid pagination cannot regress a cursor or cause an endless pull", arguments: [4, 5])
+func incrementalSyncRejectsInvalidProgress(next: Int64) async throws {
+    let (repository, root) = try coordinatorRepository()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try repository.saveSyncCursor(5, ownerID: "owner")
+    let transport = MockHTTPTransport { _ in
+        HTTPResponse(data: try JSONEncoder().encode(GuideSyncSnapshot(guides: [], tombstones: [], nextCursor: next, hasMore: true)), statusCode: 200, headers: [:])
+    }
+    let coordinator = SyncCoordinator(repository: repository,
+        client: SyncClient(baseURL: URL(string: "https://api.example.com")!, transport: transport, sessionStore: MemorySessionStore("token")), accountID: "owner")
+    await #expect(throws: APIClientError.self) { try await coordinator.sync() }
+    #expect(try repository.syncCursor(ownerID: "owner") == 5)
+}
+
+@Test("Keeping a conflicted guide as a new copy schedules the original cloud guide for re-fetch")
+func incrementalSyncRefetchesOriginalAfterClone() throws {
+    let (repository, root) = try coordinatorRepository()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let guide = coordinatorGuide()
+    let photo = coordinatorPhoto()
+    let cloud = SyncedGuide(guide: guide, revision: 2, serverModifiedAt: 1, photos: [photo.descriptor])
+    try repository.save(guide: guide, photos: [photo], state: .conflicted(LocalGuideConflict(kind: .revision, current: cloud), ownerID: "owner"))
+    try repository.saveSyncCursor(50, ownerID: "owner")
+    let coordinator = SyncCoordinator(repository: repository,
+        client: SyncClient(baseURL: URL(string: "https://api.example.com")!, sessionStore: MemorySessionStore("token")), accountID: "owner")
+    let cloned = try coordinator.saveAsNew(id: guide.id)
+    #expect(cloned?.id != guide.id)
+    #expect(cloned?.syncState == .localOnly)
+    #expect(try repository.syncCursor(ownerID: "owner") == 0)
+    #expect(try repository.record(id: guide.id) == nil)
+}

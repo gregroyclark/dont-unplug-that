@@ -111,6 +111,13 @@ hash of an opaque completion receipt so an interrupted device can confirm a lost
 response after its account is gone. Apply `0003_account_deletion_receipts.sql`
 and deploy the updated Worker before releasing the app's deletion-recovery flow.
 
+Incremental sync requires `0004_sync_changes.sql` before the updated Worker.
+The migration backfills existing guides and tombstones and tracks one monotonic
+change marker per guide. New clients pull at most 50 changes per page and persist
+an account-scoped cursor only after applying the complete page, including photos.
+The Worker still serves full snapshots to older clients without cursor parameters.
+Both paths fetch photo manifests in batches instead of issuing a query per guide.
+
 Local prerequisites are Node.js 22+, Docker with its daemon running, and the
 Swift toolchain used by the image. From the repository root:
 

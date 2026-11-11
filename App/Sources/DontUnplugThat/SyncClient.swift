@@ -20,8 +20,14 @@ struct SyncClient: Sendable {
         self.sessionStore = sessionStore
     }
 
-    func snapshot() async throws -> GuideSyncSnapshot {
-        let response = try await send(path: "v1/sync/snapshot")
+    func snapshot(after cursor: Int64 = 0) async throws -> GuideSyncSnapshot {
+        var request = try request(path: "v1/sync/snapshot")
+        guard let url = request.url, var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            throw APIClientError.invalidResponse
+        }
+        components.queryItems = [URLQueryItem(name: "after", value: String(cursor)), URLQueryItem(name: "limit", value: "50")]
+        request.url = components.url
+        let response = try await transport.send(request)
         let snapshot: GuideSyncSnapshot = try decode(response)
         try snapshot.validate()
         return snapshot
