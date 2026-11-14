@@ -130,7 +130,7 @@ struct SyncCoordinator: Sendable {
                 let data = try Data(contentsOf: repository.photoURL(guideID: record.id, index: photo.index))
                 try await client.uploadPhoto(guideID: record.id, photo: photo, data: data)
             }
-            let active = try await client.activate(guideID: record.id)
+            let active = try await client.activate(guideID: record.id, photos: record.photos)
             var updated = record
             updated.syncError = nil
             updated.guide = active.guide

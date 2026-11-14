@@ -96,7 +96,7 @@ enum PortableDigest {
                 root / "Tests/AnalysisTests")
     shutil.copy(project / "App/Tests/DontUnplugThatTests/AuthClientTests.swift",
                 root / "Tests/AnalysisTests")
-    for name in ["GuideSession", "AccountSession", "LocalGuideRepository", "SyncCoordinator", "AccountDeletionCoordinator", "AppCoordinator"]:
+    for name in ["GuideSession", "AccountSession", "LocalGuideRepository", "SyncCoordinator", "AccountDeletionCoordinator", "AppCoordinator", "SyncClient"]:
         shutil.copy(project / f"App/Tests/DontUnplugThatTests/{name}Tests.swift",
                     root / "Tests/AnalysisTests")
     shutil.copytree(project / "Shared/Tests/DontUnplugThatSharedTests",
