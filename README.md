@@ -35,7 +35,7 @@ services and one explicit operation state. Views retain presentation/navigation
 state. Cancellation holds the operation lock until the provider returns; late
 analysis results are checked against the current guide session before saving.
 Portable coordinator and persistence checks run with
-`python3 App/scripts/test-analysis-contract.py` inside an isolated Swift container.
+`docker compose --file verification/compose.yml run --rm swift`.
 They do not validate SwiftUI, keychain/photo codecs, JNI, or device inference.
 
 Mobile builds use the canonical Worker host
@@ -126,22 +126,22 @@ an account-scoped cursor only after applying the complete page, including photos
 The Worker still serves full snapshots to older clients without cursor parameters.
 Both paths fetch photo manifests in batches instead of issuing a query per guide.
 
-Local prerequisites are Node.js 22+, Docker with its daemon running, and the
-Swift toolchain used by the image. From the repository root:
+Portable verification requires Docker with its daemon running and Docker Compose.
+From the repository root, run all four isolated suites:
 
 ```sh
-cd Cloudflare
-npm ci
-npm run types:generate
-npm run check
-npx wrangler d1 migrations apply DB --local
-npm run config:check
-cd ..
-docker build --platform linux/amd64 --tag dont-unplug-that-server:local .
-docker run --rm -p 8080:8080 dont-unplug-that-server:local
+docker compose --file verification/compose.yml up --build --abort-on-container-failure
+docker compose --file verification/compose.yml down
 ```
 
-Then verify the direct Vapor contract in another terminal:
+The [verification harness](verification/README.md) pins dependency images, installs
+without host credentials, and runs Swift, Worker, Kotlin/KSP, and Android policy
+checks offline as non-root users. No host language toolchains or manually prepared
+JAR directory are needed. It does not run native builds, deploy, or contact a real
+database. The new `container-verification.yml` workflow runs the same services.
+
+For an independently authorized local Vapor fixture server listening on localhost,
+the direct HTTP contract can be checked with:
 
 ```sh
 curl --fail-with-body http://127.0.0.1:8080/health
@@ -150,10 +150,10 @@ curl --fail-with-body -H 'content-type: application/json' \
   http://127.0.0.1:8080/v1/guides/analyze
 ```
 
-`npm run config:check` uses Wrangler's credential-free deploy dry run, which
-still builds the configured image and therefore needs Docker. Re-run
-`npm run types:generate` after changing `wrangler.jsonc`; the generated
-`worker-configuration.d.ts` is committed and checked in CI.
+Deployment dry runs and binding generation remain separate from these portable
+tests. Run those tools in an appropriately isolated environment when changing
+`wrangler.jsonc`; the generated `worker-configuration.d.ts` is committed and
+checked in the existing API workflow.
 
 ## Delivery
 

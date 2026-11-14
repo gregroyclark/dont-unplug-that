@@ -1,0 +1,25 @@
+plugins {
+    id 'org.jetbrains.kotlin.jvm' version '2.4.0'
+    id 'com.google.devtools.ksp' version '2.3.6'
+}
+repositories { mavenCentral(); google() }
+dependencies {
+    implementation 'com.google.mlkit:genai-schema:1.0.0-alpha1'
+    implementation 'org.json:json:20250517'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2'
+    compileOnly files('/opt/dependencies/android.jar', '/opt/dependencies/genai-prompt.jar', '/opt/dependencies/genai-common.jar')
+    ksp 'com.google.mlkit:genai-schema-compiler:1.0.0-alpha1'
+}
+kotlin { jvmToolchain(17) }
+dependencyLocking {
+    lockAllConfigurations()
+    lockMode = LockMode.STRICT
+}
+tasks.register('cacheRuntime') {
+    doLast { configurations.runtimeClasspath.resolve() }
+}
+tasks.register('routingChecks', JavaExec) {
+    dependsOn 'classes'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'dont.unplug.that.StructuredGuideChecksKt'
+}

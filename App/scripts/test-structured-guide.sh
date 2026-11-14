@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Prefer the reproducible offline harness in verification/README.md.
+# This lower-level runner remains available for an already prepared JDK container.
 # Run in an isolated JDK container with a reviewed dependency directory:
 # Kotlin compiler/stdlib 2.4.0 (+ compiler runtime jars), coroutines 1.10.2,
 # genai-prompt/common beta4 classes.jar files named genai-prompt.jar/genai-common.jar,

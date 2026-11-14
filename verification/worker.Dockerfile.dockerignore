@@ -1,0 +1,7 @@
+**
+!Cloudflare/
+!Cloudflare/package.json
+!Cloudflare/package-lock.json
+!verification/
+!verification/worker.Dockerfile
+!verification/worker.Dockerfile.dockerignore

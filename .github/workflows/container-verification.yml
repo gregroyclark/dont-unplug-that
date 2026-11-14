@@ -1,0 +1,33 @@
+name: Container Verification
+
+on:
+  pull_request:
+    paths: ["App/**", "Shared/**", "Cloudflare/**", "Dockerfile", "verification/**", ".github/workflows/container-verification.yml"]
+  push:
+    branches: [master]
+    paths: ["App/**", "Shared/**", "Cloudflare/**", "Dockerfile", "verification/**", ".github/workflows/container-verification.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: container-verification-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contracts:
+    name: Container / ${{ matrix.suite }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [swift, worker, kotlin, android-policy]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify container configuration
+        run: docker compose --file verification/compose.yml config --quiet
+      - name: Run isolated checks
+        run: docker compose --file verification/compose.yml run --no-deps --build --rm ${{ matrix.suite }}

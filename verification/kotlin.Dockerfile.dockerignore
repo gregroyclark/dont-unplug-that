@@ -1,0 +1,13 @@
+**
+!verification/
+!verification/kotlin.Dockerfile
+!verification/kotlin.Dockerfile.dockerignore
+!verification/kotlin/
+!verification/kotlin/build.gradle
+!verification/kotlin/settings.gradle
+!verification/kotlin/gradle.properties
+!verification/kotlin/DependencySeed.kt
+!verification/kotlin/gradle.lockfile
+!verification/kotlin/gradle/
+!verification/kotlin/gradle/verification-metadata.xml
+!verification/download-kotlin-dependencies.sh

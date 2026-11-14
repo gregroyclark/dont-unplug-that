@@ -1,11 +1,13 @@
 # Don't Unplug That — session handoff
 
-Updated 10 November 2026. These notes preserve context, not permission to build,
+Updated 14 November 2026. These notes preserve context, not permission to build,
 push, deploy, upload, or access another account's conversations or credentials.
 
-- Objective and completion condition: implement the ten reviewed improvements
-  sequentially, committing each completed fix locally as Greg before starting the
-  next. Items 1, 2, and 4–10 are implemented; item 3's real-device acceptance
+- Objective and completion condition: implement the next six reviewed improvements
+  sequentially, testing and committing each fix locally as Greg before starting
+  the next. All six are implemented, verified, and committed locally. The earlier
+  batch's items 1, 2, and
+  4–10 are implemented; its item 3's real-device acceptance
   testing is explicitly deferred by Greg's answer, “Keep container-only; defer
   item 3’s device testing.”
 - Project path and branch: `/Users/gregclark/Code/personal/dont-unplug-that`,
@@ -21,6 +23,13 @@ push, deploy, upload, or access another account's conversations or credentials.
   bounded change pages and durable account cursors. Item 10, `f6dab9b`,
   extracts `AppCoordinator`, injects services, serializes operations, retains
   cancellable tasks, and rejects stale results.
+- Current six-fix batch: `679fcb5` creates pending guides and photo manifests in
+  one D1 transaction; `6bf202e` keeps the library open when busy navigation is
+  rejected; `3119bd7` validates activation, update, and conflict responses before
+  persistence; `670c5a9` preserves corrupt cursor files and restarts a full pull
+  without changing ownership; `1aaf2b9` restores verified recovery copies and
+  exports damaged guide files without discarding originals. The final item adds
+  `verification/compose.yml` and `.github/workflows/container-verification.yml`.
 - Relevant files: `App/Sources/DontUnplugThat/AppCoordinator.swift` owns operations;
   `GuideSession.swift` and `AccountSession.swift` own their domain state;
   `LocalGuideRepository.swift` owns recoverable storage;
@@ -42,12 +51,16 @@ push, deploy, upload, or access another account's conversations or credentials.
   conflicts from incoming cloud revisions and tombstones before advancing the
   incremental cursor. Local edits stay intact until the user chooses a resolution.
   Both regressions were reproduced in container tests before their fixes.
-- Verification: 67 portable Swift tests passed, with syntax-only checks of selected
-  UI files; 37 local D1/R2 Worker tests and TypeScript checking passed. Android
-  helper API compilation, routing/JSON checks, and standalone KSP provider
-  generation/compilation passed in an isolated JDK container. Container boundaries
+- Verification: all four checked-in Compose services passed on Linux ARM64:
+  79 portable Swift tests with syntax-only checks of selected UI files; 38 local
+  D1/R2 Worker tests and TypeScript checking; 12 Android packaging policy tests;
+  and Kotlin helper API compilation, routing/JSON checks, and KSP provider
+  generation, compilation, and service registration. The Kotlin image also built
+  with strict dependency locks and checksum verification. The matching CI workflow
+  is committed but was not run remotely. Container boundaries
   were inspected: non-root, read-only root, scoped copied source, no host home,
-  credentials, Docker socket, or project bind mounts; test runs had no network.
+  credentials or Docker socket; test runs had no network. The new harness uses
+  narrowly scoped read-only source mounts instead of manually copied sources.
   Platform-only services in portable Swift tests are doubles. These results do
   not establish native UI/Skip/JNI, keychain/codecs, or physical-device behavior.
 - Release prerequisites: apply additive migration `0003_account_deletion_receipts.sql`
@@ -61,7 +74,10 @@ push, deploy, upload, or access another account's conversations or credentials.
   local commits using the configured Greg identity, without attribution footers.
   It did not authorize pushes, deployments, store uploads, native builds, or
   host tooling. Earlier release permissions do not waive the current agreement.
-- Next action: review these local commits. Resume item 3 only after Greg changes
+- Next action: review the six local commits. Run the portable suites with
+  `docker compose --file verification/compose.yml up --build --abort-on-container-failure`;
+  see `verification/README.md` for individual suites and cleanup. Resume the
+  earlier item 3 only after Greg changes
   the container-only decision and identifies compatible test devices. Consult
   `.github/DEPLOYMENT.md` for any separately authorized delivery work.
 

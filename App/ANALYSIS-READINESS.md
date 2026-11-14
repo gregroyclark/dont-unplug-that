@@ -1,6 +1,6 @@
 # Photo analysis: platform requirements and acceptance plan
 
-Updated November 10, 2026. Neither platform is certified end to end by this
+Updated November 14, 2026. Neither platform is certified end to end by this
 review. An installable app is not evidence of working photo analysis.
 
 ## Current integration
@@ -80,26 +80,33 @@ Greg explicitly chose container-only work and deferred item 3's physical-device
 testing on November 10. Do not run host Xcode/Skip/Android tools, native builds,
 or device inference without new authorization. Playwright remains suspended.
 
-The portable checks run inside an isolated non-root Swift container:
+The portable checks run through the pinned non-root container harness:
 
 ```sh
-python3 App/scripts/test-analysis-contract.py
+docker compose --file verification/compose.yml up --build --abort-on-container-failure
+docker compose --file verification/compose.yml down
 ```
 
-All 67 shared, analysis, auth, persistence, sync, and coordinator tests passed,
+All 79 shared, analysis, auth, persistence, sync, and coordinator tests passed,
 and the selected SwiftUI files passed syntax parsing. Platform-only keychain,
 photo codecs, and digest implementations are replaced for these tests. SwiftUI
 was not type-checked or rendered and Foundation Models/ML Kit inference was not run.
 
-Worker TypeScript checking and all 37 Worker tests passed against isolated local
+Worker TypeScript checking and all 38 Worker tests passed against isolated local
 D1/R2, including migrations, upload races, deletion recovery, and incremental sync.
 
 The Android Kotlin helper compiled against the pinned Prompt beta4 API; its routing
-and JSON round-trip checks passed using `App/scripts/test-structured-guide.sh` with
-reviewed dependencies in a non-root JDK container. A standalone Gradle/KSP build
-also generated and compiled both schema providers and their service registration.
+and JSON round-trip checks passed in a non-root JDK container. The checked-in
+`verification/` harness replaces manually prepared dependencies with an isolated
+dependency image and offline Gradle/KSP checks of both schema providers and their
+service registration. All 12 existing Android packaging policy tests passed.
 This does not validate the full Skip build, JNI linkage, release shrinking, native
 library packaging, or a phone's structured-output support.
+
+Damaged-guide recovery now offers verified local copies and a lossless export of
+the remaining metadata/photos. Portable tests cover byte preservation, account
+ownership, photo hashes, and symlink rejection. The new recovery UI and native
+file-sharing handoff still need platform type checking and device acceptance.
 
 The September review generated the prior throwing status bridge with Skip 1.9.5.
 That historical result is not a build of the current changes. Full native builds
