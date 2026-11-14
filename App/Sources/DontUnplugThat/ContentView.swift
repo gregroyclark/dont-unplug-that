@@ -152,6 +152,7 @@ struct ContentView: View {
                 if let action = pendingNavigation { navigate(action) }
                 pendingNavigation = nil
             }
+            .disabled(model.isBusy)
         } message: {
             Text("This analysis has not been saved. Stay here to retry saving, or discard it to continue.")
         }
@@ -445,8 +446,18 @@ struct ContentView: View {
         return analysisAvailability == .downloadable ? "Download on-device model" : "Analyze on this device"
     }
 
-    func openGuide(_ record: LocalGuideRecord) {
-        requestNavigation(.open(record))
+    @discardableResult
+    func openGuide(_ record: LocalGuideRecord) -> Bool {
+        switch model.openSavedGuide(record) {
+        case .busy, .unavailable: return false
+        case .needsDiscardConfirmation:
+            pendingNavigation = .open(record)
+            confirmsDiscard = true
+        case .opened:
+            showsComponentDetails = false
+            isEditingPhotos = false
+        }
+        return true
     }
 
     func requestNavigation(_ action: GuideNavigation) {
@@ -474,8 +485,7 @@ struct ContentView: View {
             }
             isEditingPhotos = true
         case .open(let record):
-            session.show(record.guide, photoURLs: repository.photoURLs(for: record), saved: true)
-            isEditingPhotos = false
+            if model.openSavedGuide(record, discardUnsaved: true) == .opened { isEditingPhotos = false }
         }
     }
 

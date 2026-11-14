@@ -10,7 +10,7 @@ struct GuideLibraryView: View {
     let unreadableIDs: [UUID]
     let message: String?
     let retry: () -> Void
-    let open: (LocalGuideRecord) -> Void
+    let open: (LocalGuideRecord) -> Bool
     let delete: (LocalGuideRecord) -> Void
     let resolve: (LocalGuideRecord, ConflictResolution) -> Void
     @State var pendingDeletion: LocalGuideRecord?
@@ -51,8 +51,7 @@ struct GuideLibraryView: View {
                 ForEach(records) { record in
                     VStack(alignment: .leading, spacing: AppTheme.compactSpacing) {
                         Button {
-                            open(record)
-                            dismiss()
+                            if open(record) { dismiss() }
                         } label: {
                             HStack(spacing: AppTheme.standardSpacing) {
                                 SelectedPhotoView(url: repository.photoURLs(for: record).first)
@@ -73,7 +72,7 @@ struct GuideLibraryView: View {
                             }
                         }
                         .buttonStyle(.plain)
-                        .disabled(record.syncState.status == .deletePending)
+                        .disabled(isSyncing || record.syncState.status == .deletePending)
 
                         if let error = record.syncError {
                             Text(error)

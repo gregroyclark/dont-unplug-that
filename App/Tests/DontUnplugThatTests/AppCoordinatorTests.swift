@@ -204,3 +204,32 @@ func appCancelledSaveRemainsRetryable() async {
     } else { Issue.record("Cancelled save must remain retryable") }
     #expect(model.operation == .idle)
 }
+
+@MainActor @Test("Guide opening rejects busy requests, preserves unsaved work, and rechecks deleted records")
+func guideOpeningReportsItsOutcome() async throws {
+    let repository = appRepository()
+    defer { try? FileManager.default.removeItem(at: repository.rootURL) }
+    let data = Data([0xff, 0xd8, 1, 0xff, 0xd9])
+    let photo = ProcessedGuidePhoto(data: data, descriptor: SyncPhotoDescriptor(index: 0, byteCount: data.count,
+        sha256: PortableDigest.sha256Base64(data), pixelWidth: 2, pixelHeight: 2))
+    let record = try repository.save(guide: appGuide(), photos: [photo], state: .localOnly)
+    let gate = OperationGate()
+    let model = AppCoordinator(repository: repository, baseURL: nil,
+        analysis: AnalysisService(availability: { await gate.suspend(); return .available }, prepare: {}, analyze: { _ in appGuide() }),
+        sessionStore: MemorySessionStore(nil))
+    let check = Task { await model.refreshAvailability() }
+    await gate.waitUntilStarted()
+    #expect(model.openSavedGuide(record) == .busy)
+    #expect(model.session.guide == nil)
+    await gate.release()
+    await check.value
+    let unsaved = appGuide()
+    model.session.show(unsaved, photoURLs: [inputPhoto], saved: false)
+    #expect(model.openSavedGuide(record) == .needsDiscardConfirmation)
+    #expect(model.session.guide == unsaved)
+    #expect(model.openSavedGuide(record, discardUnsaved: true) == .opened)
+    #expect(model.session.guide == record.guide)
+    try repository.remove(id: record.id)
+    #expect(model.openSavedGuide(record) == .unavailable)
+    #expect(model.libraryMessage != nil)
+}

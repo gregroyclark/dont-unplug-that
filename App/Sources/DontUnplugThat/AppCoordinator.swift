@@ -8,6 +8,10 @@ enum AppOperation: Equatable {
     case deletingGuide, resolvingConflict, cancelling
 }
 
+enum GuideOpenResult {
+    case opened, needsDiscardConfirmation, busy, unavailable
+}
+
 enum ConflictResolution {
     case useCloud, overwriteCloud, saveAsNew
 }
@@ -75,6 +79,23 @@ final class AppCoordinator {
     }
 
     func clearAnalysisError() { errorMessage = nil }
+
+    func openSavedGuide(_ record: LocalGuideRecord, discardUnsaved: Bool = false) -> GuideOpenResult {
+        guard !isBusy else { return .busy }
+        guard discardUnsaved || !session.hasUnsavedGuide else { return .needsDiscardConfirmation }
+        do {
+            guard let current = try repository.record(id: record.id), current.syncState.status != .deletePending else {
+                libraryMessage = "This guide is no longer available. Refresh the saved guides list."
+                return .unavailable
+            }
+            session.show(current.guide, photoURLs: repository.photoURLs(for: current), saved: true)
+            errorMessage = nil
+            return .opened
+        } catch {
+            libraryMessage = "This guide could not be opened. Your files have been kept."
+            return .unavailable
+        }
+    }
 
     func cancelOperation() {
         guard let operationTask else { return }
