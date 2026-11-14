@@ -80,29 +80,29 @@ export async function createPending(request: Request, env: AuthEnv, guideID: str
   const owner = await requireSession(request, env);
   requireIfNoneMatchStar(request);
   const pending = validatePendingGuide(await jsonBody(request), guideID);
-  const tombstone = await env.DB.prepare("SELECT 1 FROM sync_tombstones WHERE owner_id = ? AND id = ?")
-    .bind(owner.id, guideID)
-    .first();
-  if (tombstone) throw new HttpError(409, "guide_deleted", "Deleted guide IDs cannot be reused");
   const now = Date.now();
-  const created = await env.DB.prepare(
-    "INSERT OR IGNORE INTO sync_guides (owner_id, id, state, revision, guide_json, photo_count, created_at_ms, updated_at_ms) VALUES (?, ?, 'pending', 0, ?, ?, ?, ?)"
-  )
-    .bind(owner.id, guideID, pending.encodedGuide, pending.photos.length, now, now)
-    .run();
-  if (created.meta.changes !== 1) throw new HttpError(409, "guide_exists", "The guide already exists");
   try {
-    await env.DB.batch(
-      pending.photos.map((photo) =>
-        env.DB
-          .prepare(
-            "INSERT INTO sync_guide_photos (owner_id, guide_id, photo_index, sha256, byte_count, pixel_width, pixel_height, r2_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-          )
-          .bind(owner.id, guideID, photo.index, photo.sha256, photo.byteCount, photo.pixelWidth, photo.pixelHeight, photoKey(owner.id, guideID, photo.index))
+    // D1 batches commit the guide and its complete manifest together. A failed
+    // statement rolls back without depending on a later cleanup request.
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO sync_guides (owner_id, id, state, revision, guide_json, photo_count, created_at_ms, updated_at_ms) SELECT ?, ?, 'pending', 0, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM sync_tombstones WHERE owner_id = ? AND id = ?)"
+      ).bind(owner.id, guideID, pending.encodedGuide, pending.photos.length, now, now, owner.id, guideID),
+      ...pending.photos.map((photo) =>
+        env.DB.prepare(
+          "INSERT INTO sync_guide_photos (owner_id, guide_id, photo_index, sha256, byte_count, pixel_width, pixel_height, r2_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        ).bind(owner.id, guideID, photo.index, photo.sha256, photo.byteCount, photo.pixelWidth, photo.pixelHeight, photoKey(owner.id, guideID, photo.index))
       )
-    );
+    ]);
   } catch {
-    await env.DB.prepare("DELETE FROM sync_guides WHERE owner_id = ? AND id = ? AND state = 'pending'").bind(owner.id, guideID).run();
+    // The insert's tombstone condition is inside the transaction so a racing
+    // cancellation cannot reopen an ID after the original ownership check.
+    const tombstone = await env.DB.prepare("SELECT 1 FROM sync_tombstones WHERE owner_id = ? AND id = ?")
+      .bind(owner.id, guideID).first();
+    if (tombstone) throw new HttpError(409, "guide_deleted", "Deleted guide IDs cannot be reused");
+    const existing = await env.DB.prepare("SELECT 1 FROM sync_guides WHERE owner_id = ? AND id = ?")
+      .bind(owner.id, guideID).first();
+    if (existing) throw new HttpError(409, "guide_exists", "The guide already exists");
     throw new HttpError(503, "storage_unavailable", "The pending guide could not be stored");
   }
   return Response.json({ revision: 0, state: "pending" }, { status: 201, headers: { etag: '"0"' } });

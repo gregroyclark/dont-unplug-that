@@ -238,3 +238,24 @@ async function digest(bytes: Uint8Array): Promise<string> {
   for (const value of new Uint8Array(hashed)) binary += String.fromCharCode(value);
   return `sha-256=:${btoa(binary)}:`;
 }
+
+it("rolls back pending creation without relying on a compensating delete and permits retry", async () => {
+  await seedOwner("owner-a", "token-a");
+  const photo = await descriptor();
+  await workerEnv.DB.exec("CREATE TRIGGER fail_manifest BEFORE INSERT ON sync_guide_photos BEGIN SELECT RAISE(ABORT, 'manifest unavailable'); END");
+  await workerEnv.DB.exec("CREATE TRIGGER fail_compensation BEFORE DELETE ON sync_guides BEGIN SELECT RAISE(ABORT, 'cleanup unavailable'); END");
+  const create = () => routeWorker(request(`/v1/sync/guides/${guideID}/pending`, "token-a", {
+    body: JSON.stringify({ guide: guide(guideID), photos: [photo] }),
+    headers: { "content-type": "application/json", "if-none-match": "*" }, method: "PUT"
+  }), workerEnv);
+  const failed = await create();
+  expect(failed.status).toBe(503);
+  expect(await workerEnv.DB.prepare("SELECT 1 FROM sync_guides WHERE id = ?").bind(guideID).first()).toBeNull();
+  expect(await workerEnv.DB.prepare("SELECT 1 FROM sync_guide_photos WHERE guide_id = ?").bind(guideID).first()).toBeNull();
+  await workerEnv.DB.exec("DROP TRIGGER fail_manifest");
+  await workerEnv.DB.exec("DROP TRIGGER fail_compensation");
+  expect((await create()).status).toBe(201);
+  expect(await workerEnv.DB.prepare("SELECT COUNT(*) AS count FROM sync_guide_photos WHERE guide_id = ?").bind(guideID).first("count")).toBe(1);
+  expect((await create()).status).toBe(409);
+  expect(await workerEnv.DB.prepare("SELECT COUNT(*) AS count FROM sync_guide_photos WHERE guide_id = ?").bind(guideID).first("count")).toBe(1);
+});
