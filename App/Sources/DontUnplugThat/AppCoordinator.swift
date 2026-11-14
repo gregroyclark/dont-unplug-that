@@ -5,7 +5,7 @@ import Observation
 enum AppOperation: Equatable {
     case idle, checkingModel, preparingModel, analyzing, saving
     case restoringAccount, signingIn, signingOut, deletingAccount, syncing
-    case deletingGuide, resolvingConflict, cancelling
+    case deletingGuide, resolvingConflict, recoveringGuide, cancelling
 }
 
 enum GuideOpenResult {
@@ -50,6 +50,10 @@ final class AppCoordinator {
     private(set) var unreadableGuideIDs: [UUID] = []
     private(set) var libraryMessage: String?
     private(set) var syncMessage: String?
+    private(set) var recoveryCopies: [GuideRecoveryCopy] = []
+    private(set) var recoveryExportURL: URL?
+    private(set) var recoveryMessage: String?
+    private(set) var recoveryGuideID: UUID?
 
     init(repository: LocalGuideRepository, baseURL: URL? = SyncConfiguration.apiBaseURL,
          analysis: AnalysisService = .live, transport: any HTTPTransport = URLSessionTransport(),
@@ -248,6 +252,34 @@ final class AppCoordinator {
         }
     }
 
+    func loadRecovery(id: UUID) async {
+        await perform(.recoveringGuide) {
+            self.recoveryGuideID = id
+            self.recoveryCopies = []
+            self.recoveryExportURL = nil
+            self.recoveryMessage = nil
+            self.recoveryCopies = try self.repository.recoveryCopies(id: id)
+        }
+    }
+
+    func restoreGuide(id: UUID, copyID: String) async {
+        await perform(.recoveringGuide) {
+            defer { self.reloadLibrary() }
+            try self.repository.restoreRecoveryCopy(id: id, copyID: copyID, accountID: self.account?.id)
+            self.recoveryCopies = []
+            self.recoveryMessage = "Guide restored. The damaged files and recovery copy have both been kept."
+        }
+    }
+
+    func exportRecovery(id: UUID) async {
+        await perform(.recoveringGuide) {
+            self.recoveryExportURL = nil
+            self.recoveryMessage = nil
+            self.recoveryExportURL = try self.repository.exportRecoveryFiles(id: id,
+                destinationDirectory: URL.temporaryDirectory.appendingPathComponent("GuideRecoveryExports", isDirectory: true))
+        }
+    }
+
     func resolveConflict(_ record: LocalGuideRecord, choice: ConflictResolution) async {
         await perform(.resolvingConflict) {
             defer { self.reloadLibrary() }
@@ -287,7 +319,9 @@ final class AppCoordinator {
                 try await action()
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError) else { return }
-                if next == .checkingModel {
+                if next == .recoveringGuide {
+                    recoveryMessage = error.localizedDescription
+                } else if next == .checkingModel {
                     analysisAvailability = .checkFailed
                     modelCheckError = error.localizedDescription
                 } else if operation == .analyzing || operation == .preparingModel || operation == .saving {

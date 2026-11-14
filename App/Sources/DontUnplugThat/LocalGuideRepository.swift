@@ -8,10 +8,29 @@ struct GuideLibrarySnapshot {
 
 enum LocalGuideRepositoryError: LocalizedError {
     case deletionScopeChanged
+    case recoveryUnavailable
+    case recoveryExportTooLarge
 
     var errorDescription: String? {
-        "This guide's sync status changed. Review its deletion options and try again."
+        switch self {
+        case .deletionScopeChanged: "This guide's sync status changed. Review its deletion options and try again."
+        case .recoveryUnavailable: "These recovery files are no longer available or could not be verified. Your files have been kept."
+        case .recoveryExportTooLarge: "These recovery files are too large to export together. Your originals have been kept."
+        }
     }
+}
+
+struct GuideRecoveryCopy: Identifiable, Sendable {
+    let id: String
+    let record: LocalGuideRecord
+}
+
+/// A local, lossless archive. Data uses JSON's base64 encoding; paths are relative
+/// to this guide only. It contains no session tokens or account deletion journals.
+struct GuideRecoveryArchive: Codable {
+    let version: Int
+    let guideID: UUID
+    let files: [String: Data]
 }
 
 struct LocalGuideRepository: Sendable {
@@ -115,6 +134,126 @@ struct LocalGuideRepository: Sendable {
 
     func photoURLs(for record: LocalGuideRecord) -> [URL] {
         record.photos.map { photoURL(guideID: record.id, index: $0.index) }
+    }
+
+    func recoveryCopies(id: UUID) throws -> [GuideRecoveryCopy] {
+        Self.accessLock.lock()
+        defer { Self.accessLock.unlock() }
+        try recoverStorage()
+        let recovery = rootURL.appendingPathComponent("Recovery", isDirectory: true)
+        guard fileManager.fileExists(atPath: recovery.path) else { return [] }
+        try requireOrdinaryFile(recovery, directory: true)
+        return try fileManager.contentsOfDirectory(at: recovery, includingPropertiesForKeys: nil)
+            .compactMap { url in
+                guard let record = try? validatedRecoveryRecord(at: url, id: id) else { return nil }
+                return GuideRecoveryCopy(id: url.lastPathComponent, record: record)
+            }.sorted { $0.record.updatedAt > $1.record.updatedAt }
+    }
+
+    func restoreRecoveryCopy(id: UUID, copyID: String, accountID: String?) throws {
+        Self.accessLock.lock()
+        defer { Self.accessLock.unlock() }
+        guard try librarySnapshot().unreadableIDs.contains(id),
+              let copy = try recoveryCopies(id: id).first(where: { $0.id == copyID }) else {
+            throw LocalGuideRepositoryError.recoveryUnavailable
+        }
+        let record = copy.record
+        if let accountID, let ownerID = record.syncState.ownerID, accountID != ownerID {
+            throw AuthClientError.accountMismatch
+        }
+        guard try pendingAccountDeletion() == nil else { throw LocalGuideRepositoryError.recoveryUnavailable }
+        let recovery = rootURL.appendingPathComponent("Recovery", isDirectory: true)
+        let source = recovery.appendingPathComponent(copy.id, isDirectory: true)
+        let photos = try record.photos.map { photo in
+            ProcessedGuidePhoto(data: try Data(contentsOf: source.appendingPathComponent("photos/\(photo.index).jpg")), descriptor: photo)
+        }
+        let damaged = guideDirectory(id)
+        if fileManager.fileExists(atPath: damaged.path) {
+            try requireOrdinaryFile(damaged, directory: true)
+            // Copy before the atomic save: its ordinary replacement backup is
+            // disposable, but the damaged original and selected archive are not.
+            try fileManager.copyItem(at: damaged, to: recovery.appendingPathComponent("\(UUID().uuidString)-damaged-\(id.uuidString)"))
+        }
+        if let ownerID = record.syncState.ownerID {
+            // An older restored revision must see changes already passed by this
+            // device's cursor. Persist the reset before installing that revision.
+            try saveSyncCursor(0, ownerID: ownerID)
+        }
+        try save(guide: record.guide, photos: photos, state: record.syncState, createdAt: record.createdAt)
+    }
+
+    func exportRecoveryFiles(id: UUID, destinationDirectory: URL) throws -> URL {
+        Self.accessLock.lock()
+        defer { Self.accessLock.unlock() }
+        guard try librarySnapshot().unreadableIDs.contains(id) else { throw LocalGuideRepositoryError.recoveryUnavailable }
+        let source = guideDirectory(id)
+        try requireOrdinaryFile(source, directory: true)
+        var files: [String: Data] = [:]
+        var remaining = 24 * 1_024 * 1_024
+        for path in ["guide.json", "photos/0.jpg", "photos/1.jpg", "photos/2.jpg"] {
+            let url = source.appendingPathComponent(path)
+            guard fileManager.fileExists(atPath: url.path) else { continue }
+            if path.hasPrefix("photos/") {
+                try requireOrdinaryFile(source.appendingPathComponent("photos"), directory: true)
+            }
+            try requireOrdinaryFile(url, directory: false)
+            let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard size <= remaining else { throw LocalGuideRepositoryError.recoveryExportTooLarge }
+            let data = try Data(contentsOf: url)
+            guard data.count <= remaining else { throw LocalGuideRepositoryError.recoveryExportTooLarge }
+            remaining -= data.count
+            files[path] = data
+        }
+        guard !files.isEmpty else { throw LocalGuideRepositoryError.recoveryUnavailable }
+        try fileManager.createDirectory(at: destinationDirectory, withIntermediateDirectories: true)
+        let url = destinationDirectory.appendingPathComponent("Guide-recovery-\(UUID().uuidString).json")
+        try JSONEncoder().encode(GuideRecoveryArchive(version: 1, guideID: id, files: files)).write(to: url, options: .withoutOverwriting)
+        return url
+    }
+
+    private func requireOrdinaryFile(_ url: URL, directory: Bool) throws {
+        let values = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey, .isRegularFileKey])
+        guard values.isSymbolicLink != true,
+              directory ? values.isDirectory == true : values.isRegularFile == true else {
+            throw LocalGuideRepositoryError.recoveryUnavailable
+        }
+    }
+
+    private func validatedRecoveryRecord(at directory: URL, id: UUID) throws -> LocalGuideRecord {
+        try requireOrdinaryFile(directory, directory: true)
+        try requireOrdinaryFile(directory.appendingPathComponent("guide.json"), directory: false)
+        try requireOrdinaryFile(directory.appendingPathComponent("photos"), directory: true)
+        let record = try JSONDecoder().decode(LocalGuideRecord.self, from: Data(contentsOf: directory.appendingPathComponent("guide.json")))
+        guard record.id == id else { throw LocalGuideRepositoryError.recoveryUnavailable }
+        try PendingGuideUpload(guide: record.guide, photos: record.photos).validate()
+        let state = record.syncState
+        if state.status == .localOnly {
+            guard state.ownerID == nil, state.revision == nil, state.conflict == nil else { throw LocalGuideRepositoryError.recoveryUnavailable }
+        } else {
+            guard let owner = state.ownerID, !owner.isEmpty else { throw LocalGuideRepositoryError.recoveryUnavailable }
+            switch state.status {
+            case .synced, .dirty:
+                guard let revision = state.revision, revision > 0 else { throw LocalGuideRepositoryError.recoveryUnavailable }
+            case .deletePending:
+                guard let revision = state.revision, revision >= 0 else { throw LocalGuideRepositoryError.recoveryUnavailable }
+            case .conflicted:
+                guard let conflict = state.conflict else { throw LocalGuideRepositoryError.recoveryUnavailable }
+                if conflict.kind == .revision {
+                    guard let current = conflict.current, current.guide.id == id else { throw LocalGuideRepositoryError.recoveryUnavailable }
+                    try current.validate()
+                }
+            case .pendingUpload, .localOnly: break
+            }
+        }
+        for photo in record.photos {
+            let url = directory.appendingPathComponent("photos/\(photo.index).jpg")
+            try requireOrdinaryFile(url, directory: false)
+            let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            guard size == photo.byteCount else { throw LocalGuideRepositoryError.recoveryUnavailable }
+            let data = try Data(contentsOf: url)
+            guard PortableDigest.sha256Base64(data) == photo.sha256 else { throw LocalGuideRepositoryError.recoveryUnavailable }
+        }
+        return record
     }
 
     func saveAnalyzedGuide(_ guide: Guide, sourcePhotoURLs: [URL]) async throws -> LocalGuideRecord {

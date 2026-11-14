@@ -108,7 +108,7 @@ enum PortableDigest {
                            "--security-path", str(root / "security")], check=True)
     # Syntax only: SwiftUI type checking and rendering still require a native build.
     ui_files = ["ContentView", "PhotoCaptureView", "ComponentChipView", "ComponentStripView",
-                "GuideLibraryView", "SyncSettingsView"]
+                "GuideLibraryView", "GuideRecoveryView", "SyncSettingsView"]
     subprocess.run(["swiftc", "-frontend", "-parse"] + [
         str(project / f"App/Sources/DontUnplugThat/{name}.swift") for name in ui_files
     ], check=True)

@@ -41,6 +41,34 @@ private func appRepository() -> LocalGuideRepository {
 private let inputPhoto = URL(fileURLWithPath: "/test/photo.jpg")
 private let testAccount = Account(id: "owner", name: "Test", email: "test@example.com", provider: .google)
 
+@MainActor @Test("Guide recovery refreshes the visible library and retains the saved reader")
+func appRecoveryRefreshesLibrary() async throws {
+    let repository = appRepository()
+    defer { try? FileManager.default.removeItem(at: repository.rootURL) }
+    let guide = appGuide()
+    let data = Data([0xff, 0xd8, 0xff, 0xd9])
+    let photo = ProcessedGuidePhoto(data: data, descriptor: SyncPhotoDescriptor(index: 0, byteCount: data.count,
+        sha256: PortableDigest.sha256Base64(data), pixelWidth: 1, pixelHeight: 1))
+    try repository.save(guide: guide, photos: [photo], state: .localOnly)
+    let directory = repository.rootURL.appendingPathComponent(guide.id.uuidString.lowercased())
+    let recovery = repository.rootURL.appendingPathComponent("Recovery")
+    try FileManager.default.createDirectory(at: recovery, withIntermediateDirectories: true)
+    try FileManager.default.copyItem(at: directory, to: recovery.appendingPathComponent("saved-copy"))
+    try Data("bad-json".utf8).write(to: directory.appendingPathComponent("guide.json"))
+    let model = AppCoordinator(repository: repository, baseURL: nil, sessionStore: MemorySessionStore(nil))
+    model.session.show(guide, photoURLs: [inputPhoto], saved: true)
+    model.reloadLibrary()
+    #expect(model.unreadableGuideIDs == [guide.id])
+    await model.loadRecovery(id: guide.id)
+    #expect(model.recoveryCopies.count == 1)
+    await model.restoreGuide(id: guide.id, copyID: "saved-copy")
+    #expect(model.operation == .idle)
+    #expect(model.unreadableGuideIDs.isEmpty)
+    #expect(model.savedGuides.map(\.id) == [guide.id])
+    #expect(model.session.guide == guide)
+    #expect(model.recoveryMessage?.contains("Guide restored") == true)
+}
+
 @MainActor @Test("Cancelling noncooperative inference retains the lock and discards its eventual result")
 func cancelledInferenceCannotSaveOrOverlap() async {
     let gate = OperationGate()

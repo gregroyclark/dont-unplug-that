@@ -123,7 +123,8 @@ struct ContentView: View {
                 retry: model.reloadLibrary,
                 open: openGuide,
                 delete: { record in Task { await model.deleteGuide(record) } },
-                resolve: { record, choice in Task { await model.resolveConflict(record, choice: choice) } }
+                resolve: { record, choice in Task { await model.resolveConflict(record, choice: choice) } },
+                coordinator: model
             )
         }
         .sheet(isPresented: $showsSyncSettings) {

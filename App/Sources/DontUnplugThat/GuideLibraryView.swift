@@ -13,8 +13,11 @@ struct GuideLibraryView: View {
     let open: (LocalGuideRecord) -> Bool
     let delete: (LocalGuideRecord) -> Void
     let resolve: (LocalGuideRecord, ConflictResolution) -> Void
+    let coordinator: AppCoordinator
     @State var pendingDeletion: LocalGuideRecord?
     @State var confirmsDeletion = false
+    @State var recoveryID: UUID?
+    @State var showsRecovery = false
 
     var body: some View {
         NavigationStack {
@@ -25,10 +28,15 @@ struct GuideLibraryView: View {
                 }
                 if !unreadableIDs.isEmpty {
                     Section("Guides that need attention") {
-                        Text("These saved guides could not be read. Other guides are still available. Try loading these again.")
+                        Text("These saved guides could not be read. You can restore a verified recovery copy or export the remaining files.")
                             .foregroundStyle(AppTheme.warning)
                         ForEach(unreadableIDs, id: \.self) { id in
-                            Text("Guide \(id.uuidString)").font(.caption)
+                            Button("Recover guide \(id.uuidString)") {
+                                recoveryID = id
+                                showsRecovery = true
+                            }
+                            .font(.caption)
+                            .disabled(isSyncing)
                         }
                         Button("Try loading again", action: retry)
                     }
@@ -115,6 +123,9 @@ struct GuideLibraryView: View {
         }
         .tint(AppTheme.accent)
         .font(.system(.body, design: .rounded))
+        .sheet(isPresented: $showsRecovery) {
+            if let recoveryID { GuideRecoveryView(guideID: recoveryID, coordinator: coordinator) }
+        }
         .alert(pendingDeletion?.deletionTitle ?? "Delete guide", isPresented: $confirmsDeletion) {
             Button("Cancel", role: .cancel) { pendingDeletion = nil }
             Button(pendingDeletion?.deletionTitle ?? "Delete guide", role: .destructive) {

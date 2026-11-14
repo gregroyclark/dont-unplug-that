@@ -37,6 +37,110 @@ private func repositoryPhoto(index: Int = 0) -> ProcessedGuidePhoto {
     )
 }
 
+private func damageWithRecoveryCopy(_ repository: LocalGuideRepository, guide: Guide,
+                                    state: LocalGuideSyncState = .synced(3, ownerID: "owner")) throws -> URL {
+    try repository.save(guide: guide, photos: [repositoryPhoto()], state: state)
+    let directory = repository.rootURL.appendingPathComponent(guide.id.uuidString.lowercased())
+    let recovery = repository.rootURL.appendingPathComponent("Recovery")
+    try FileManager.default.createDirectory(at: recovery, withIntermediateDirectories: true)
+    let copy = recovery.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.copyItem(at: directory, to: copy)
+    try Data("damaged-metadata".utf8).write(to: directory.appendingPathComponent("guide.json"))
+    return copy
+}
+
+@Test("Recovery restores verified photos and ownership while preserving both originals and resetting sync")
+func restoresVerifiedRecoveryCopy() throws {
+    let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let repository = LocalGuideRepository(rootURL: root)
+    let guide = repositoryGuide()
+    let copy = try damageWithRecoveryCopy(repository, guide: guide)
+    let originalCopy = try Data(contentsOf: copy.appendingPathComponent("guide.json"))
+    try repository.saveSyncCursor(150, ownerID: "owner")
+    let options = try repository.recoveryCopies(id: guide.id)
+    #expect(options.count == 1)
+    try repository.restoreRecoveryCopy(id: guide.id, copyID: copy.lastPathComponent, accountID: nil)
+    let loaded = try repository.record(id: guide.id)
+    let restored = try #require(loaded)
+    #expect(restored.guide == guide)
+    #expect(restored.syncState == .synced(3, ownerID: "owner"))
+    #expect(try repository.syncCursor(ownerID: "owner") == 0)
+    #expect(try Data(contentsOf: repository.photoURL(guideID: guide.id, index: 0)) == repositoryPhoto().data)
+    #expect(try Data(contentsOf: copy.appendingPathComponent("guide.json")) == originalCopy)
+    let archives = try FileManager.default.contentsOfDirectory(at: root.appendingPathComponent("Recovery"), includingPropertiesForKeys: nil)
+    let damaged = try #require(archives.first { $0.lastPathComponent.contains("-damaged-") })
+    #expect(try Data(contentsOf: damaged.appendingPathComponent("guide.json")) == Data("damaged-metadata".utf8))
+    #expect(try repository.librarySnapshot().unreadableIDs.isEmpty)
+    // A stale restore action cannot replace a healthy guide.
+    #expect(throws: (any Error).self) {
+        try repository.restoreRecoveryCopy(id: guide.id, copyID: copy.lastPathComponent, accountID: nil)
+    }
+}
+
+@Test("Recovery rejects another account, path traversal, and changed or incomplete photos")
+func rejectsInvalidRecoveryCopies() throws {
+    let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let repository = LocalGuideRepository(rootURL: root)
+    let guide = repositoryGuide()
+    let copy = try damageWithRecoveryCopy(repository, guide: guide)
+    #expect(throws: AuthClientError.accountMismatch) {
+        try repository.restoreRecoveryCopy(id: guide.id, copyID: copy.lastPathComponent, accountID: "other-owner")
+    }
+    #expect(throws: (any Error).self) {
+        try repository.restoreRecoveryCopy(id: guide.id, copyID: "../\(guide.id.uuidString.lowercased())", accountID: nil)
+    }
+    try Data([1, 2, 3, 4]).write(to: copy.appendingPathComponent("photos/0.jpg"))
+    #expect(try repository.recoveryCopies(id: guide.id).isEmpty)
+    #expect(throws: (any Error).self) {
+        try repository.restoreRecoveryCopy(id: guide.id, copyID: copy.lastPathComponent, accountID: nil)
+    }
+    #expect(try repository.librarySnapshot().unreadableIDs == [guide.id])
+}
+
+@Test("Recovery export contains exact damaged guide bytes without unrelated private files")
+func exportsDamagedGuideLosslessly() throws {
+    let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let repository = LocalGuideRepository(rootURL: root)
+    let guide = repositoryGuide()
+    _ = try damageWithRecoveryCopy(repository, guide: guide)
+    try repository.save(guide: repositoryGuide(), photos: [repositoryPhoto()], state: .localOnly)
+    try Data("excluded".utf8).write(to: root.appendingPathComponent("account-deletion.json"))
+    let directory = root.appendingPathComponent(guide.id.uuidString.lowercased())
+    try Data("excluded".utf8).write(to: directory.appendingPathComponent("unexpected.txt"))
+    let url = try repository.exportRecoveryFiles(id: guide.id, destinationDirectory: root.appendingPathComponent("Exports"))
+    let archive = try JSONDecoder().decode(GuideRecoveryArchive.self, from: Data(contentsOf: url))
+    #expect(archive.version == 1 && archive.guideID == guide.id)
+    #expect(Set(archive.files.keys) == ["guide.json", "photos/0.jpg"])
+    #expect(archive.files["guide.json"] == Data("damaged-metadata".utf8))
+    #expect(archive.files["photos/0.jpg"] == repositoryPhoto().data)
+    #expect(try Data(contentsOf: directory.appendingPathComponent("guide.json")) == archive.files["guide.json"])
+    let another = try repository.exportRecoveryFiles(id: guide.id, destinationDirectory: root.appendingPathComponent("Exports"))
+    #expect(another != url && FileManager.default.fileExists(atPath: url.path))
+}
+
+@Test("Recovery never follows photo symlinks to unrelated files")
+func recoveryRejectsSymlinks() throws {
+    let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let repository = LocalGuideRepository(rootURL: root)
+    let guide = repositoryGuide()
+    let copy = try damageWithRecoveryCopy(repository, guide: guide)
+    let outside = root.appendingPathComponent("outside.jpg")
+    try repositoryPhoto().data.write(to: outside)
+    for directory in [copy, root.appendingPathComponent(guide.id.uuidString.lowercased())] {
+        let photo = directory.appendingPathComponent("photos/0.jpg")
+        try FileManager.default.removeItem(at: photo)
+        try FileManager.default.createSymbolicLink(at: photo, withDestinationURL: outside)
+    }
+    #expect(try repository.recoveryCopies(id: guide.id).isEmpty)
+    #expect(throws: (any Error).self) {
+        try repository.exportRecoveryFiles(id: guide.id, destinationDirectory: root.appendingPathComponent("Exports"))
+    }
+}
+
 @Test("Local guide repository atomically round-trips guide and photo data")
 func localRepositoryRoundTrip() throws {
     let root = URL.temporaryDirectory.appendingPathComponent("dut-repository-\(UUID().uuidString)")
