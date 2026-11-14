@@ -264,7 +264,20 @@ struct LocalGuideRepository: Sendable {
     private func syncCursors() throws -> [String: Int64] {
         let url = rootURL.appendingPathComponent("sync-cursors.json")
         guard fileManager.fileExists(atPath: url.path) else { return [:] }
-        return try JSONDecoder().decode([String: Int64].self, from: Data(contentsOf: url))
+        // I/O failures are not corruption: preserve the error and the file.
+        let data = try Data(contentsOf: url)
+        let cursors: [String: Int64]
+        do {
+            cursors = try JSONDecoder().decode([String: Int64].self, from: data)
+        } catch is DecodingError {
+            try preserveRecoveryCopy(url)
+            return [:]
+        }
+        guard cursors.values.allSatisfy({ (0...9_007_199_254_740_991).contains($0) }) else {
+            try preserveRecoveryCopy(url)
+            return [:]
+        }
+        return cursors
     }
 
     func pendingAccountDeletion() throws -> AccountDeletionProgress? {

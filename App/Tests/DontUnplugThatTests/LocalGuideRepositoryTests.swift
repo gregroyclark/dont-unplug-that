@@ -283,3 +283,33 @@ func ambiguousRemovalPreservesRestoredGuide() throws {
     #expect(try Data(contentsOf: root.appendingPathComponent("index.json")) == index)
     #expect(try Data(contentsOf: final.appendingPathComponent("guide.json")) == Data(contentsOf: removal.appendingPathComponent("guide.json")))
 }
+
+@Test("Malformed and invalid cursors are preserved and reset without changing guide ownership", arguments: ["broken-json", "{\"owner\":-1}", "{\"owner\":9007199254740992}"])
+func corruptCursorRecovery(contents: String) throws {
+    let root = URL.temporaryDirectory.appendingPathComponent("dut-cursor-recovery-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let repository = LocalGuideRepository(rootURL: root)
+    let original = try repository.save(guide: repositoryGuide(), photos: [repositoryPhoto()], state: .synced(2, ownerID: "owner"))
+    let data = Data(contents.utf8)
+    try data.write(to: root.appendingPathComponent("sync-cursors.json"))
+    #expect(try repository.syncCursor(ownerID: "owner") == 0)
+    #expect(try repository.syncOwnerIDs() == ["owner"])
+    #expect(try repository.record(id: original.id) == original)
+    let preserved = try FileManager.default.contentsOfDirectory(at: root.appendingPathComponent("Recovery"), includingPropertiesForKeys: nil)
+    #expect(preserved.count == 1)
+    #expect(try Data(contentsOf: preserved[0]) == data)
+    try repository.saveSyncCursor(12, ownerID: "owner")
+    #expect(try LocalGuideRepository(rootURL: root).syncCursor(ownerID: "owner") == 12)
+}
+
+@Test("Cursor recovery never masks a filesystem read failure")
+func unreadableCursorIsNotReset() throws {
+    let root = URL.temporaryDirectory.appendingPathComponent("dut-cursor-io-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let cursor = root.appendingPathComponent("sync-cursors.json")
+    try FileManager.default.createDirectory(at: cursor, withIntermediateDirectories: true)
+    let repository = LocalGuideRepository(rootURL: root)
+    #expect(throws: (any Error).self) { try repository.syncCursor(ownerID: "owner") }
+    #expect(FileManager.default.fileExists(atPath: cursor.path))
+    #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("Recovery").path))
+}

@@ -474,3 +474,24 @@ func incrementalSyncRefreshesConflicts(deleted: Bool) async throws {
         #expect(try repository.record(id: local.id)?.syncState == .synced(3, ownerID: "owner"))
     }
 }
+
+@Test("A damaged cursor triggers a complete pull and stores the replacement cursor after reconciliation")
+func syncRestartsAfterCursorCorruption() async throws {
+    let (repository, root) = try coordinatorRepository()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let guide = coordinatorGuide()
+    let photo = coordinatorPhoto()
+    try repository.save(guide: guide, photos: [photo], state: .synced(1, ownerID: "owner"))
+    try Data("broken cursor".utf8).write(to: root.appendingPathComponent("sync-cursors.json"))
+    let cloud = SyncedGuide(guide: coordinatorGuide(id: guide.id, title: "Recovered cloud changes"), revision: 2, serverModifiedAt: 2, photos: [photo.descriptor])
+    let transport = MockHTTPTransport { request in
+        let cursor = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "after" })?.value
+        #expect(cursor == "0" || cursor == "12")
+        let page = GuideSyncSnapshot(guides: cursor == "0" ? [cloud] : [], tombstones: [], nextCursor: 12, hasMore: false)
+        return HTTPResponse(data: try JSONEncoder().encode(page), statusCode: 200, headers: [:])
+    }
+    try await SyncCoordinator(repository: repository,
+        client: SyncClient(baseURL: URL(string: "https://api.example.com")!, transport: transport, sessionStore: MemorySessionStore("token")), accountID: "owner").sync()
+    #expect(try repository.record(id: guide.id)?.guide == cloud.guide)
+    #expect(try repository.syncCursor(ownerID: "owner") == 12)
+}
