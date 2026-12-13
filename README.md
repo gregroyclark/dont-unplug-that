@@ -16,6 +16,11 @@ Guide history is local-first. An optional account syncs guides and private,
 metadata-stripped photo derivatives across the user's devices; cloud AI and
 public sharing remain out of scope.
 
+The [Operations Handbook](Docs/Handbook/systems-data.pdf) covers the system
+architecture, photo analysis and guide synchronization in three printable A4
+sheets. [Individual sheets, previews and source references](Docs/Handbook/README.md)
+are available alongside the handbook.
+
 ## Native app, small services
 
 - `App/` is a Skip Fuse app. Its SwiftUI code runs on iOS and is compiled for Android by Skip.
